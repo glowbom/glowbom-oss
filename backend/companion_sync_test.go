@@ -560,6 +560,37 @@ func TestCompanionPreviewRevocationCancelsProxy(t *testing.T) {
 	<-done
 }
 
+func TestCompanionBrowserApprovalFindsExactRequestInResumedSession(t *testing.T) {
+	m := newCompanionManager(http.NotFoundHandler())
+	project := sharedCompanionProject(t, testCompanion(t, m.api))
+	run := m.newRun(project, "phone", OpenCodeAgentRequest{AgentDriver: "codex"})
+	defer run.cancel()
+	run.agentSessionID, run.status = "codex:thread", "waiting"
+	run.pendingPermission = json.RawMessage(`{"id":"codex-first","sessionID":"codex:thread"}`)
+	later := m.newRun(project, "desktop", OpenCodeAgentRequest{AgentDriver: "codex"})
+	defer later.cancel()
+	later.agentSessionID, later.status = run.agentSessionID, "completed"
+	calls := 0
+	handler := m.guardResponse("permission", func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		writeJSON(w, map[string]bool{"ok": true})
+	})
+	for _, step := range []struct {
+		id     string
+		status int
+	}{{"codex-first", 200}, {"codex-first", 200}, {"codex-stale", 409}} {
+		body, _ := json.Marshal(OpenCodePermissionRespondRequest{ProjectPath: project.path, SessionID: run.agentSessionID, PermissionID: step.id, Response: "session"})
+		w := httptest.NewRecorder()
+		handler(w, httptest.NewRequest(http.MethodPost, "/opencode/permission/respond", strings.NewReader(string(body))))
+		if w.Code != step.status {
+			t.Fatalf("%s: got %d, want %d", step.id, w.Code, step.status)
+		}
+	}
+	if calls != 1 || run.status != "running" || later.status != "completed" {
+		t.Fatalf("calls=%d phone=%s later=%s", calls, run.status, later.status)
+	}
+}
+
 func TestCompanionTracksDesktopBuildAndDirectApprovals(t *testing.T) {
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "desktop-token")
 	t.Setenv("GLOWBOM_BIND_HOST", "127.0.0.1")

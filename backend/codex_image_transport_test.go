@@ -10,6 +10,7 @@ import (
 )
 
 func TestCodexImageNativeTransportDoesNotReadLegacyCredentialsOrFallback(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_CHATGPT_IMAGE_TRANSPORT", "codex-app-server")
 	t.Setenv("GLOWBOM_CODEX_BIN", filepath.Join(t.TempDir(), "missing-codex"))
 	resetProbe := func() {
@@ -43,6 +44,7 @@ func TestCodexImageNativeTransportDoesNotReadLegacyCredentialsOrFallback(t *test
 }
 
 func TestCodexImageUnknownTransportCannotUseDefaultConnection(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_CHATGPT_IMAGE_TRANSPORT", "codex-app-sever")
 	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
 		t.Fatal("unknown transport attempted a provider request")

@@ -101,8 +101,16 @@ func projectIconAPIKey(sourceID string) string {
 }
 
 func projectIconSubscription() (xAICredential, bool) {
+	credential, ok, _ := projectIconSubscriptionContext(context.Background())
+	return credential, ok
+}
+
+func projectIconSubscriptionContext(ctx context.Context) (xAICredential, bool, error) {
 	if !grokSubscriptionMediaEnabled() {
-		return xAICredential{}, false
+		return xAICredential{}, false, nil
+	}
+	if credential, handled, err := currentXAIOpenCodeSubscription(ctx); handled {
+		return credential, credential.Kind == "subscription", err
 	}
 	for _, path := range projectIconAuthFileCandidates() {
 		credential, ok, err := readXAIStoredCredential(path)
@@ -112,21 +120,23 @@ func projectIconSubscription() (xAICredential, bool) {
 		if credential.Expires > 0 && credential.Expires <= time.Now().Add(2*time.Minute).UnixMilli() && credential.Refresh == "" {
 			continue
 		}
-		return credential, true
+		return credential, true, nil
 	}
-	return xAICredential{}, false
+	return xAICredential{}, false, nil
 }
 
 func projectIconSources(contexts ...context.Context) []projectIconSource {
 	_, connected := projectIconSubscription()
-	chatGPTConnected, chatGPTCode := codexImageSourceAvailability(imageRequestContext(contexts))
 	sources := []projectIconSource{
-		{ID: "openai-subscription", Label: "ChatGPT", Model: openAIImageModelID, AuthType: "subscription", Available: chatGPTConnected, AvailabilityCode: chatGPTCode},
 		{ID: "glowbom-api", Label: "Glowbom account", Model: "Flux", AuthType: "account", AvailabilityCode: "backend_auth_required"},
 		{ID: higgsfieldSourceID, Label: higgsfieldImageSourceLabel, Model: higgsfieldProjectImageModel, AuthType: "subscription", Available: higgsfieldConnected()},
 		{ID: "openai-api", Label: "OpenAI", Model: openAIImageModelID, AuthType: "api-key", Available: projectIconAPIKey("openai-api") != ""},
 		{ID: "gemini-api", Label: "Google Gemini", Model: nanoBanana2ModelID, AuthType: "api-key", Available: projectIconAPIKey("gemini-api") != ""},
 		{ID: "xai-api", Label: "xAI", Model: xAIImageModel, AuthType: "api-key", Available: projectIconAPIKey("xai-api") != ""},
+	}
+	if chatGPTSubscriptionMediaEnabled() {
+		connected, code := codexImageSourceAvailability(imageRequestContext(contexts))
+		sources = append([]projectIconSource{{ID: "openai-subscription", Label: "ChatGPT", Model: openAIImageModelID, AuthType: "subscription", Available: connected, AvailabilityCode: code}}, sources...)
 	}
 	if grokSubscriptionMediaEnabled() {
 		sources = append([]projectIconSource{{ID: "xai-subscription", Label: "Grok Imagine", Model: xAIImageModel, AuthType: "subscription", Available: connected}}, sources...)
@@ -219,6 +229,9 @@ func resolveProjectIconSource(req projectIconRequest, contexts ...context.Contex
 		}
 		return id, "", nil
 	case "openai-subscription":
+		if err := requireChatGPTSubscriptionMedia(); err != nil {
+			return "", "", err
+		}
 		if ok, code := codexImageSourceAvailability(imageRequestContext(contexts)); !ok {
 			if code == "codex_transport" {
 				return "", "", codexImageTransportError()
@@ -313,9 +326,15 @@ func resolveProjectIconSubscription(ctx context.Context, forceRefresh bool) (xAI
 	}
 	xAIAuthMu.Lock()
 	defer xAIAuthMu.Unlock()
-	credential, ok := projectIconSubscription()
+	credential, ok, err := projectIconSubscriptionContext(ctx)
+	if err != nil {
+		return xAICredential{}, err
+	}
 	if !ok {
 		return xAICredential{}, errors.New("Reconnect xAI in OpenCode.")
+	}
+	if err := validateXAIOpenCodeCredential(credential, forceRefresh); err != nil {
+		return xAICredential{}, err
 	}
 	expiresSoon := credential.Expires > 0 && credential.Expires <= time.Now().Add(2*time.Minute).UnixMilli()
 	if !forceRefresh && !expiresSoon {

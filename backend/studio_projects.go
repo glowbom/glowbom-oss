@@ -18,6 +18,7 @@ import (
 
 var studioProjectMu sync.Mutex
 var studioUUIDPattern = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var errStudioProjectIDInUse = errors.New("Another project folder uses this Glowbom project ID. Open the original folder, or give this copy its own project ID.")
 
 type studioProjectSummary struct {
 	IsFavorite bool   `json:"isFavorite"`
@@ -146,6 +147,12 @@ func saveStudioProjectState(root string, fields map[string]json.RawMessage, prev
 // The UUID travels with the project folder. Registering a moved folder updates
 // its local lookup without renaming or rewriting the shared native project.
 func registerStudioProjectLocked(path string) (studioProjectSummary, error) {
+	return registerStudioFolderLocked(path, false)
+}
+
+// Opening a folder can register an existing identity in the local Studio
+// library without writing or repairing files in the selected folder.
+func registerStudioFolderLocked(path string, opening bool) (studioProjectSummary, error) {
 	root, err := chatProjectRoot(path)
 	if err != nil {
 		return studioProjectSummary{}, err
@@ -159,17 +166,27 @@ func registerStudioProjectLocked(path string) (studioProjectSummary, error) {
 		return studioProjectSummary{}, err
 	}
 	id := normalizedStudioUUID(studioJSONString(fields, "projectID"))
+	manifestID := studioManifestProjectID(manifest)
+	if opening && id != "" && manifestID != "" && id != manifestID {
+		return studioProjectSummary{}, errors.New("The project descriptor and Studio metadata have different project IDs.")
+	}
 	if id == "" {
 		if len(fields["projectID"]) > 0 {
 			return studioProjectSummary{}, errors.New("The saved Studio project identity is invalid")
 		}
-		id = studioManifestProjectID(manifest)
+		id = manifestID
 		if id == "" {
+			if opening {
+				// A legacy project without an ID can acquire one when Studio is used.
+				return studioProjectSummary{}, nil
+			}
 			id = strings.ToUpper(randomUUIDString())
 		}
-		fields["projectID"], _ = json.Marshal(id)
-		if err := saveStudioProjectState(root, fields, previous); err != nil {
-			return studioProjectSummary{}, err
+		if !opening && !(studioJSONString(manifest, "kind") == existingFolderProjectKind && manifestID != "") {
+			fields["projectID"], _ = json.Marshal(id)
+			if err := saveStudioProjectState(root, fields, previous); err != nil {
+				return studioProjectSummary{}, err
+			}
 		}
 	}
 	name := strings.TrimSpace(studioJSONString(manifest, "name"))
@@ -192,18 +209,46 @@ func registerStudioProjectLocked(path string) (studioProjectSummary, error) {
 		project.Removed = true
 		return project, nil
 	}
-	if err := repairCompanionPhoneImagesLocked(root, id); err != nil {
-		return project, err
-	}
-	project.AssetCount, err = studioProjectAssetCount(id)
-	if err != nil {
-		return project, err
+	if !opening {
+		if err := repairCompanionPhoneImagesLocked(root, id); err != nil {
+			return project, err
+		}
+		project.AssetCount, err = studioProjectAssetCount(id)
+		if err != nil {
+			return project, err
+		}
 	}
 	studio, err := studioRootDirectory()
 	if err != nil {
 		return project, err
 	}
 	dir := filepath.Join(studio, "DesktopProjects")
+	if record, _, readErr := readStudioJSON(filepath.Join(dir, id+".json"), 1<<20); readErr == nil {
+		recordedPath := studioJSONString(record, "path")
+		if studioJSONString(manifest, "kind") == existingFolderProjectKind && recordedPath != "" && recordedPath != root {
+			// A moved folder keeps its identity. A separate copy must not take over
+			// the original folder's Studio registration, assets or recent entry.
+			recordedRoot, err := os.Stat(recordedPath)
+			selectedRoot, selectedErr := os.Stat(root)
+			if err == nil && selectedErr == nil && !os.SameFile(recordedRoot, selectedRoot) {
+				other, _, _ := readStudioJSON(filepath.Join(recordedPath, "glowbom.json"), 1<<20)
+				if studioManifestProjectID(other) == id {
+					if opening {
+						// Chat and Build can still open the copy at its own path.
+						return studioProjectSummary{}, nil
+					}
+					return project, errStudioProjectIDInUse
+				}
+			}
+		}
+		_ = json.Unmarshal(record["isFavorite"], &project.IsFavorite)
+		if opening {
+			_ = json.Unmarshal(record["assetCount"], &project.AssetCount)
+			if recordedPath == root && studioJSONString(record, "name") == name {
+				return project, nil
+			}
+		}
+	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return project, err
 	}
@@ -429,6 +474,10 @@ func studioProjectsHandler(w http.ResponseWriter, r *http.Request) {
 		}
 		project, err := registerStudioProjectWithRestore(req.Path, req.Restore)
 		if err != nil {
+			if errors.Is(err, errStudioProjectIDInUse) {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			http.Error(w, "Could not register this Glowbom project.", http.StatusBadRequest)
 			return
 		}

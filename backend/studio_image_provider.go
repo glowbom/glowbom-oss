@@ -123,11 +123,15 @@ func studioImageModels() []studioImageSourceCapability {
 	sub.PricingNotice = "Uses your ChatGPT connection. Account allowance or credits may apply."
 	flux := studioImageModelCapability{SourceID: "glowbom-api", ID: "flux", Name: "FLUX", AspectRatios: []string{}, Resolutions: []string{}, Qualities: []string{}}
 	sources := []studioImageSourceCapability{
-		{ID: "openai-subscription", Name: "ChatGPT", Provider: "OpenAI", Notice: "Your ChatGPT connection supports one image model. Use an OpenAI API key for other models.", Models: []studioImageModelCapability{sub}},
 		{ID: "glowbom-api", Name: "Glowbom account", Provider: "Glowbom", Notice: "Your Glowbom account generates images with FLUX. Other models require a provider API key.", Models: []studioImageModelCapability{flux}},
 		{ID: "openai-api", Name: "OpenAI API", Provider: "OpenAI", RequiresAPIKey: true, Models: []studioImageModelCapability{openai("gpt-image-2.5-flare", "GPT Image 2.5 Flare", true), openai("gpt-image-2.5-sunburst", "GPT Image 2.5 Sunburst", true), openai("gpt-image-2", "GPT Image 2", true), openai("gpt-image-1.5", "GPT Image 1.5", false), openai("gpt-image-1-mini", "GPT Image 1 Mini", false), openai("gpt-image-1", "GPT Image 1", false)}},
 		{ID: "gemini-api", Name: "Google API", Provider: "Google", RequiresAPIKey: true, Models: []studioImageModelCapability{google("gemini-3.1-flash-lite-image", "Gemini 3.1 Flash Lite Image", []string{"1K"}, map[string]float64{"1K": .0336}), google("gemini-3.1-flash-image", "Gemini 3.1 Flash Image", []string{"512", "1K", "2K", "4K"}, map[string]float64{"512": .045, "1K": .067, "2K": .101, "4K": .151}), google("gemini-3-pro-image", "Gemini 3 Pro Image", []string{"1K", "2K", "4K"}, map[string]float64{"1K": .134, "2K": .134, "4K": .24})}},
 		{ID: "xai-api", Name: "SpaceXAI API", Provider: "SpaceXAI", RequiresAPIKey: true, Models: []studioImageModelCapability{latest, older}},
+	}
+	if chatGPTSubscriptionMediaEnabled() {
+		sources = append([]studioImageSourceCapability{
+			{ID: "openai-subscription", Name: "ChatGPT", Provider: "OpenAI", Notice: "Your ChatGPT connection supports one image model. Use an OpenAI API key for other models.", Models: []studioImageModelCapability{sub}},
+		}, sources...)
 	}
 	if grokSubscriptionMediaEnabled() {
 		latest.SourceID = "xai-subscription"
@@ -190,6 +194,9 @@ func normalizeStudioImageOptionsInCatalogue(o studioImageOptions, sources []stud
 	o.Quality = strings.ToLower(strings.TrimSpace(o.Quality))
 	if o.SourceID == "" {
 		o.SourceID = "xai-api"
+	}
+	if o.SourceID == "openai-subscription" && !chatGPTSubscriptionMediaEnabled() {
+		return o, errChatGPTSubscriptionMediaDisabled
 	}
 	if o.SourceID == "xai-subscription" && !grokSubscriptionMediaEnabled() {
 		return o, errGrokSubscriptionMediaDisabled

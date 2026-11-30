@@ -188,12 +188,13 @@ func (m *companionManager) guardResponse(kind string, next http.HandlerFunc) htt
 			return
 		}
 		var job *companionJob
+		managedSession := false
+		key := kind + ":" + id
 		for _, candidate := range m.runList() {
 			candidate.mu.Lock()
-			match := candidate.projectPath == root && candidate.agentSessionID == request.SessionID
-			if kind == "media" {
-				match = candidate.projectPath == root && (companionPendingID(candidate.pendingMediaApproval) == id || candidate.responded["media:"+id])
-			}
+			sameScope := candidate.projectPath == root && (kind == "media" || candidate.agentSessionID == request.SessionID)
+			managedSession = managedSession || (sameScope && kind != "media")
+			match := sameScope && (candidate.responded[key] || companionPendingID(candidate.pendingForKind(kind)) == id)
 			candidate.mu.Unlock()
 			if match {
 				job = candidate
@@ -201,25 +202,22 @@ func (m *companionManager) guardResponse(kind string, next http.HandlerFunc) htt
 			}
 		}
 		if job == nil {
+			if managedSession {
+				http.Error(w, "This request is no longer waiting.", http.StatusConflict)
+				return
+			}
 			next(w, r)
 			return
 		}
 		job.responseMu.Lock()
 		defer job.responseMu.Unlock()
-		key := kind + ":" + id
 		job.mu.Lock()
 		if job.responded[key] {
 			job.mu.Unlock()
 			writeJSON(w, map[string]bool{"ok": true})
 			return
 		}
-		pending := job.pendingPermission
-		if kind == "question" {
-			pending = job.pendingQuestion
-		}
-		if kind == "media" {
-			pending = job.pendingMediaApproval
-		}
+		pending := job.pendingForKind(kind)
 		waiting := job.status == "waiting" && companionPendingID(pending) == id
 		jobContext, driver := job.ctx, job.agentDriver
 		job.mu.Unlock()
@@ -271,5 +269,19 @@ func (m *companionManager) guardResponse(kind string, next http.HandlerFunc) htt
 		job.recordDecision(kind, id)
 		job.mu.Unlock()
 		job.acknowledge(kind, id)
+	}
+}
+
+// Caller holds j.mu while reading the pending request.
+func (j *companionJob) pendingForKind(kind string) json.RawMessage {
+	switch kind {
+	case "permission":
+		return j.pendingPermission
+	case "question":
+		return j.pendingQuestion
+	case "media":
+		return j.pendingMediaApproval
+	default:
+		return nil
 	}
 }

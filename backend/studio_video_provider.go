@@ -85,17 +85,25 @@ func studioVideoCapabilities() studioVideoCatalogue {
 		model.PricingAsOf = ""
 		return model
 	}
-	_, subscriptionConnected := findStudioVideoSubscription()
-	return studioVideoCatalogue{Sources: []studioVideoSourceCapability{
+	sources := []studioVideoSourceCapability{
 		{ID: "xai-api", Name: "SpaceXAI API", Provider: "SpaceXAI", RequiresAPIKey: true, Connected: studioVideoEnvironmentKey("xai-api") != "", Models: []studioVideoModelCapability{latest, older}},
 		{ID: "veo-api", Name: "Google API", Provider: "Google", RequiresAPIKey: true, Connected: studioVideoEnvironmentKey("veo-api") != "", Models: []studioVideoModelCapability{veo("veo-3.1-lite-generate-preview", "Veo 3.1 Lite", .05, .08), veo("veo-3.1-fast-generate-preview", "Veo 3.1 Fast", .10, .12), veo("veo-3.1-generate-preview", "Veo 3.1 Standard", .40, .40)}},
-		{ID: "xai-subscription", Name: "Grok subscription", Provider: "SpaceXAI", Connected: subscriptionConnected, Notice: "Video access and limits depend on your Grok account. Account allowance or purchased credits may apply.", Models: []studioVideoModelCapability{subscriptionModel(older), subscriptionModel(latest)}},
-		higgsfieldVideoSource(),
-	}}
+	}
+	if grokSubscriptionMediaEnabled() {
+		_, connected := findStudioVideoSubscription()
+		sources = append(sources, studioVideoSourceCapability{ID: "xai-subscription", Name: "Grok subscription", Provider: "SpaceXAI", Connected: connected, Notice: "Video access and limits depend on your Grok account. Account allowance or purchased credits may apply.", Models: []studioVideoModelCapability{subscriptionModel(older), subscriptionModel(latest)}})
+	}
+	sources = append(sources, higgsfieldVideoSource())
+	return studioVideoCatalogue{Sources: sources}
 }
 
 func normalizeStudioVideoOptions(options studioVideoOptions) (studioVideoOptions, error) {
 	options.SourceID = strings.TrimSpace(options.SourceID)
+	if options.SourceID == "xai-subscription" {
+		if err := requireGrokSubscriptionMedia(); err != nil {
+			return options, err
+		}
+	}
 	options.ModelID = strings.TrimSpace(options.ModelID)
 	options.Resolution = strings.ToLower(strings.TrimSpace(options.Resolution))
 	options.AspectRatio = strings.TrimSpace(options.AspectRatio)
@@ -188,23 +196,40 @@ func estimateStudioVideoCost(options studioVideoOptions, hasImage bool) float64 
 }
 
 func findStudioVideoSubscription() (xAICredential, bool) {
+	credential, ok, _ := findStudioVideoSubscriptionContext(context.Background())
+	return credential, ok
+}
+
+func findStudioVideoSubscriptionContext(ctx context.Context) (xAICredential, bool, error) {
+	if credential, handled, err := currentXAIOpenCodeSubscription(ctx); handled {
+		return credential, credential.Kind == "subscription", err
+	}
 	for _, path := range xAIMediaAuthFileCandidates() {
 		credential, ok, err := readXAIStoredCredentialWithSubscription(path, true)
 		if err == nil && ok && credential.Kind == "subscription" {
-			return credential, true
+			return credential, true, nil
 		}
 	}
-	return xAICredential{}, false
+	return xAICredential{}, false, nil
 }
 func resolveStudioVideoSubscription(ctx context.Context, forceRefresh ...bool) (string, error) {
+	if err := requireGrokSubscriptionMedia(); err != nil {
+		return "", err
+	}
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	xAIAuthMu.Lock()
 	defer xAIAuthMu.Unlock()
-	credential, ok := findStudioVideoSubscription()
+	credential, ok, err := findStudioVideoSubscriptionContext(ctx)
+	if err != nil {
+		return "", err
+	}
 	if !ok {
 		return "", errors.New("Connect Grok in OpenCode to generate subscription video.")
+	}
+	if err := validateXAIOpenCodeCredential(credential, len(forceRefresh) > 0 && forceRefresh[0]); err != nil {
+		return "", err
 	}
 	expiresSoon := credential.Expires > 0 && credential.Expires <= time.Now().Add(2*time.Minute).UnixMilli()
 	if expiresSoon || (len(forceRefresh) > 0 && forceRefresh[0]) {

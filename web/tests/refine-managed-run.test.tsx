@@ -67,6 +67,78 @@ test('an interrupted progress stream keeps its job available for recovery and ex
   expect(calls).toEqual(['/api/opencode/refine', '/api/companion/cancel']);
 });
 
+test('an interrupted submission without a job ID releases Build and never claims another project job', async () => {
+  const { hookRunner } = await import('./helpers/react-hook-runner');
+  for (const loseHeaders of [true, false]) {
+    const calls: string[] = [];
+    globalThis.fetch = (async url => {
+      calls.push(String(url));
+      if (loseHeaders) throw new TypeError('Failed to fetch');
+      return new Response('data: {"output":"Starting"}\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    }) as typeof fetch;
+    const fixture = hookRunner(useRefineRun);
+    try {
+      await fixture.render().startRefine(input);
+      const state = fixture.render();
+      expect(state.isRunning).toBe(false);
+      expect(state.error).toContain('build history before trying again');
+      expect(state.jobId).toBe('');
+      expect(state.applyCompanionJob(job)).toBe(false);
+      state.stopRun();
+      expect(calls).toEqual(['/api/opencode/refine']);
+    } finally { fixture.unmount(); }
+  }
+});
+
+test('a terminal poll preserves a connected stream’s complete log and final result', async () => {
+  const { hookRunner } = await import('./helpers/react-hook-runner');
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  const encoder = new TextEncoder();
+  const send = (event: object) => stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+  globalThis.fetch = (async () => new Response(new ReadableStream({ start(controller) { stream = controller; } }), {
+    headers: { 'Content-Type': 'text/event-stream', 'X-Glowbom-Job-ID': job.id },
+  })) as typeof fetch;
+  const fixture = hookRunner(useRefineRun);
+  try {
+    const run = fixture.render().startRefine(input);
+    const lines = Array.from({ length: 300 }, (_, index) => `Build line ${index + 1}`);
+    send({ output: lines.join('\n') });
+    await tick();
+    const fullResult = 'Finished writing the app. '.repeat(200);
+    const projection = { ...job, status: 'completed', output: lines.slice(-256), resultText: fullResult.slice(0, 4000) };
+    fixture.render().applyCompanionJob(projection);
+    expect(fixture.render().logs).toEqual(lines);
+    send({ output: 'Verification passed.', resultText: fullResult, done: true, success: true });
+    stream.close();
+    await run;
+    fixture.render().applyCompanionJob(projection);
+    const state = fixture.render();
+    expect(state.status).toBe('completed');
+    expect(state.logs).toEqual([...lines, 'Verification passed.']);
+    expect(state.resultText).toBe(fullResult.trim());
+  } finally { fixture.unmount(); }
+});
+
+test('a stream interrupted after the terminal poll recovers immediately from that snapshot', async () => {
+  const { hookRunner } = await import('./helpers/react-hook-runner');
+  let stream!: ReadableStreamDefaultController<Uint8Array>;
+  globalThis.fetch = (async () => new Response(new ReadableStream({ start(controller) { stream = controller; } }), {
+    headers: { 'Content-Type': 'text/event-stream', 'X-Glowbom-Job-ID': job.id },
+  })) as typeof fetch;
+  const fixture = hookRunner(useRefineRun);
+  try {
+    const run = fixture.render().startRefine(input);
+    await tick();
+    fixture.render().applyCompanionJob({ ...job, status: 'completed', resultText: 'Saved result' });
+    stream.error(new TypeError('Disconnected'));
+    await run;
+    const state = fixture.render();
+    expect(state.status).toBe('completed');
+    expect(state.resultText).toBe('Saved result');
+    expect(state.error).toBeNull();
+  } finally { fixture.unmount(); }
+});
+
 test('disconnectRun only closes observation, and restored sessions remain available to the next build', async () => {
   let signal!: AbortSignal;
   const calls: string[] = [];

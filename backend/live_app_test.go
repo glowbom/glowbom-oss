@@ -154,6 +154,35 @@ func TestLiveAppLaunchHandsOnlyIntendedCredentialsToChild(t *testing.T) {
 	}
 }
 
+func TestLiveAppGuestWorldLaunchIsAuthenticatedAndPassesNoCredentials(t *testing.T) {
+	s := liveAppFixture(t)
+	s.start = func(_ liveAppTarget, environment []string) (<-chan error, error) {
+		var flags []string
+		for _, item := range environment {
+			if strings.HasPrefix(item, "GLOWBOM_") || strings.HasPrefix(item, "GLOWBY_") {
+				flags = append(flags, item)
+			}
+		}
+		if len(flags) != 1 || flags[0] != "GLOWBOM_LIVE_START=world" {
+			t.Fatal("guest received incorrect launch environment")
+		}
+		return make(chan error), nil
+	}
+	r := httptest.NewRequest(http.MethodPost, "/live/app/world", nil)
+	r.Header.Set("Origin", "http://localhost:4572")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusUnauthorized {
+		t.Fatal("guest launch did not authenticate the caller")
+	}
+	r.Header.Set("X-Glowbom-Token", "fixture-live-token")
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Fatalf("guest launch failed: %d", w.Code)
+	}
+}
+
 func TestLiveAppExistingProcessDoesNotStartAnother(t *testing.T) {
 	s := liveAppFixture(t)
 	s.running = func(context.Context, liveAppTarget) (bool, error) { return true, nil }
@@ -218,12 +247,17 @@ func TestLiveAppBundleDiscoveryRestrictsExecutableToBundle(t *testing.T) {
 	if err := os.WriteFile(executable, []byte("not executed"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	read := func(name string) func(context.Context, string) (string, error) {
-		return func(context.Context, string) (string, error) { return name, nil }
+	read := func(name string) func(context.Context, string, string) (string, error) {
+		return func(_ context.Context, _ string, key string) (string, error) {
+			if key == "CFBundleShortVersionString" {
+				return "4.1.2", nil
+			}
+			return name, nil
+		}
 	}
 	target, err := inspectLiveApp(context.Background(), app, read("Glowbom Live"))
 	resolvedExecutable, _ := filepath.EvalSymlinks(executable)
-	if err != nil || target.executable != resolvedExecutable {
+	if err != nil || target.executable != resolvedExecutable || target.version != "4.1.2" {
 		t.Fatalf("valid bundle was rejected: %v", err)
 	}
 	for _, name := range []string{"", "..", "../../outside", "/bin/sh", "bad\nname", "bad\\name"} {

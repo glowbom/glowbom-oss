@@ -38,6 +38,12 @@ func companionProjectMetadata(project companionProject) companionProject {
 }
 
 func (s *companionSession) projectCatalog() []companionProject {
+	if current := s.currentProject; current != nil {
+		if project, ok := s.project(current.ID); ok {
+			return []companionProject{companionProjectMetadata(project)}
+		}
+		return []companionProject{}
+	}
 	projects := []companionProject{}
 	s.mu.Lock()
 	for _, project := range s.projects {

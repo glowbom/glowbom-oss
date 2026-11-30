@@ -26,7 +26,7 @@ func listACPModels() []chatModel {
 	}
 	models := make([]chatModel, 0, len(profiles))
 	for _, profile := range profiles {
-		models = append(models, chatModel{ID: "acp/" + profile.ID, Name: profile.Name, Provider: "ACP", Build: true})
+		models = append(models, chatModel{ID: "acp/" + profile.ID, Name: profile.Name, Provider: "ACP", Build: true, Connection: modelConnection("acp/"+profile.ID, "")})
 	}
 	return models
 }

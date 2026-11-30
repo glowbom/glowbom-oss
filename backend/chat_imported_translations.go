@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -120,8 +121,12 @@ func importedChatStack(export importedChatExport) (chatStack, bool) {
 	return stack, validateChatStack(validation) == nil
 }
 
+func validImportedChatPath(name string) bool {
+	return filepath.IsLocal(filepath.FromSlash(name)) && !strings.Contains(name, "\\") && path.Clean(name) == name
+}
+
 func readImportedChatFile(root *os.Root, name string, limit int64) ([]byte, error) {
-	if !filepath.IsLocal(name) || strings.Contains(name, "\\") || filepath.Clean(name) != name {
+	if !validImportedChatPath(name) {
 		return nil, errors.New("A saved translation has an invalid project path.")
 	}
 	info, err := root.Stat(name)

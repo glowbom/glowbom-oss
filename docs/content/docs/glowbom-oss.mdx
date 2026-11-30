@@ -24,7 +24,6 @@ For the full Mac app, [sign up for Glowbom Desktop early access](https://glowbom
 
 Install these tools and make sure they are available in your terminal:
 
-- [Git](https://git-scm.com/downloads) to get the repository.
 - [Go](https://go.dev/doc/install) to run the backend.
 - [Bun](https://bun.sh/) to run the web interface.
 - A supported coding agent. [OpenCode](https://opencode.ai/docs/) is the starting
@@ -36,43 +35,40 @@ installed inside your Linux environment for this setup.
 
 ## Install the CLI
 
-Install the Glowbom CLI:
+Install the Glowbom CLI and its matching OSS files for your user account:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | sudo sh
+curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | sh
 ```
 
-This installs the CLI in `/usr/local/bin` and may ask for your administrator
-password. Then get the repository below. The installer does not install the
-required development tools.
+The command installs `glowbom` in `~/.local/bin`. If your shell needs that
+folder on its PATH, the installer prints the command to use. PATH tells the
+shell where to look for commands.
 
-Alternatively, download a matching binary from the
-[GitHub releases](https://github.com/glowbom/glowbom-oss/releases) page.
+The URL above reads the installer from `main`. On macOS, Linux, and WSL the
+installer downloads both the CLI and the app from the GitHub release marked
+**Latest**. It keeps the app files in your user account, separate from the
+project folders you open in Glowbom.
 
-## Get the repository
-
-The CLI needs a checkout containing `backend/` and `web/` side by side:
-
-```bash
-git clone https://github.com/glowbom/glowbom-oss.git
-cd glowbom-oss
-glowbom doctor
-```
-
-If you already have a checkout, open that folder instead of cloning it again.
-Resolve missing dependencies reported by `doctor` before continuing.
+Run `glowbom doctor` to find missing tools, then `glowbom start` to open OSS.
+To update, stop Glowbom, rerun the installer, and start Glowbom again.
+To try a commit before its release, use the source instructions below.
+If you have an older installer that downloads only the CLI, open a copy of
+the `glowbom-oss` repository in your terminal and run `glowbom start` there.
 
 ### Build the CLI from source
 
-If a release binary is unavailable for your machine, build it from the checkout:
+To run the code in your checkout, install it from the OSS root. If you need a
+checkout, run `git clone https://github.com/glowbom/glowbom-oss.git`, then
+`cd glowbom-oss`.
 
 ```bash
-cd cli
-go run . doctor
-go run . start
+sh scripts/install.sh --from-source
+glowbom start
 ```
 
-Keep using `go run . COMMAND` from `cli/` for source commands.
+Keep the checkout in place when using this installation. You can also run
+`go run . start` directly from the checkout's `cli/` folder.
 
 ## Agents
 
@@ -82,8 +78,8 @@ agent first. The [Agents guide](./connect-ai#install-and-sign-in) lists
 installation links and login commands, including Codex App Server and manual
 ACP setup for Cline, Goose, and other agents.
 
-The OSS interface runs one agent at a time. This is an interface choice; the
-shared backend can serve concurrent runs from other clients.
+Each build uses one agent. You can start one build in the browser and another
+from a paired Android phone in the same project using a different agent.
 
 Glowbom OSS uses that configuration; it does not require you to enter provider
 credentials into a separate Glowbom account. Hosted models send requests over
@@ -95,7 +91,7 @@ backend integration notes also apply to other clients.
 
 ## Start the local workflow
 
-From the repository root:
+From any folder after installation:
 
 ```bash
 glowbom start
@@ -115,9 +111,20 @@ glowbom start /absolute/path/to/project
 
 ## Start with a project
 
-Load your local project folder in the interface, choose an available model, and
-describe one change. Review the agent output and test the relevant platform
-before accepting the result as ready to ship.
+Select **Project**, then **Choose** to open a local software project or an empty folder.
+You can also paste its full path and select **Open**. Glowbom adds `glowbom.json`
+if the folder has none. The agent works in that folder, and you can give it a
+task without choosing a platform.
+
+If you downloaded a Glowbom project ZIP, drop it into the build prompt.
+Choose where to save the project, then select **Import and open**.
+
+Choose your coding agent and model beside **Build**. Describe one change and attach any files the agent needs.
+Select **Build**. The browser shows the submitted prompt, files, and progress while the agent works.
+You can follow a build here when you start it from a paired Android phone, too.
+
+**Build history** shows the five most recent builds for the open project.
+Open a build to see its saved details. Select **Load more builds** to see older builds.
 
 The repository includes a starter in `project/`. Copy it to your own working
 folder before modifying it:
@@ -159,12 +166,12 @@ including symlink targets; the system keyring remains the default.
 
 ## Troubleshooting
 
-**Command not found:** restart your terminal and check the tool's install directory
-is in PATH. Run `go version`, `bun --version`, and `opencode --version` to identify
-which dependency is missing.
+If your terminal cannot find `glowbom`, run the PATH command printed by the
+installer. Then use `glowbom doctor` to find missing tools.
 
-**Checkout not found:** run `glowbom start` from the repository root, where
-`backend/` and `web/` are siblings. A project export alone is not that checkout.
+If the CLI cannot find its backend or web files, run the installer again.
+If you moved a source checkout, run `sh scripts/install.sh --from-source`
+from its new location.
 
 **No models or sign-in failure:** check the selected agent's login and account
 access, then refresh the model menu. For Cursor, run `cursor-agent status` and

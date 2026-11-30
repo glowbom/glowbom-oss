@@ -380,7 +380,8 @@ func walkPrototypeNodes(node *htmlnode.Node, visit func(*htmlnode.Node)) {
 }
 
 func isPrototypeImagePlaceholder(source string) bool {
-	return strings.HasPrefix(source, "glowbomimage:") || strings.HasPrefix(source, "glowbomimages:") || strings.HasPrefix(source, "glowbyimage:") || strings.HasPrefix(source, "glowbyimages:")
+	// Imported web projects can have empty image slots without any prior pixels.
+	return source == "about:blank" || strings.HasPrefix(source, "glowbomimage:") || strings.HasPrefix(source, "glowbomimages:") || strings.HasPrefix(source, "glowbyimage:") || strings.HasPrefix(source, "glowbyimages:")
 }
 
 func normalizePreviousPrototypeImage(data []byte, sourceID string) ([]byte, error) {

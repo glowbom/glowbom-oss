@@ -37,17 +37,18 @@ func main() {
 	}
 	defer os.RemoveAll(chatDirectory)
 	chat := newChatService(chatDirectory, uploads)
+	xAIOpenCodeSubscriptionReader = chat.readXAIOpenCodeSubscription
 	control := newDesktopControlService()
 	mux.HandleFunc("/desktop/control/command", control.commandHandler)
 	mux.HandleFunc("/desktop/control/sync", control.syncHandler)
 	defer glowbomCodex.close()
 	companion := newCompanionManager(mux)
-	companion.restoreRecentRuns()
 	defer companion.Shutdown()
 	mux.Handle("/companion", companion)
 	mux.Handle("/companion/responded", companion)
 	mux.Handle("/companion/respond", companion)
 	mux.Handle("/companion/build-model", companion)
+	mux.Handle("/companion/builds", companion)
 	mux.Handle("/companion/cancel", companion)
 	mux.Handle("/companion/pairing/", companion)
 	mux.HandleFunc("/chat/models", chat.modelsHandler)
@@ -59,6 +60,9 @@ func main() {
 	mux.HandleFunc("/settings/providers/connect", providerConnectionHandler(chat))
 	mux.HandleFunc("/settings/providers/status", providerStatusHandler(chat))
 	mux.HandleFunc("/settings/providers/refresh", providerRefreshHandler(chat))
+	for _, route := range []string{"/settings/onboarding/status", "/settings/onboarding/runtime", "/settings/onboarding/check"} {
+		mux.HandleFunc(route, onboardingSetupHandler(chat))
+	}
 	mux.HandleFunc("/settings/agents", agentSetupHandler())
 	mux.HandleFunc("/settings/agents/install", agentSetupInstallHandler())
 	mux.HandleFunc("/settings/acp", acpSettingsHandler())
@@ -72,11 +76,16 @@ func main() {
 	mux.HandleFunc("/studio/higgsfield/estimate", higgsfieldEstimateHandler)
 	mux.HandleFunc("/studio/higgsfield/voices", higgsfieldVoicesHandler)
 	mux.HandleFunc("/studio/higgsfield/voices/preview", higgsfieldVoicePreviewHandler)
+	mux.HandleFunc("/demo/access", demoAccessHandler)
 	mux.HandleFunc("/chat/stream", chat.streamHandler)
 	mux.HandleFunc("/chat/project-name", chat.projectNameHandler)
 	mux.HandleFunc("/chat/history", chat.historyHandler)
 	mux.HandleFunc("/chat/result", chat.resultHandler)
+	mux.HandleFunc("/chat/inputs", chatInputsHandler)
+	mux.HandleFunc("/project-import/inspect", projectImportHandler)
+	mux.HandleFunc("/project-import/create", projectImportHandler)
 	mux.HandleFunc("/opencode/instructions/upload", instructionUploadHandler(uploads))
+	mux.HandleFunc("/references/video", referenceVideoHandler)
 	previews := newProjectPreviewManager()
 	companion.previews = previews
 	defer previews.Close()
@@ -88,7 +97,7 @@ func main() {
 	mux.HandleFunc("/logo-svg.svg", glowbomLogoSVGHandler)
 	account := newAccountBridge(runAccountCLI)
 	glowbomImageAccount = account
-	for _, route := range []string{"/account/status", "/account/login", "/account/login/cancel", "/account/logout", "/account/project"} {
+	for _, route := range []string{"/account/status", "/account/login", "/account/login/review", "/account/login/cancel", "/account/logout", "/account/project", "/account/project/setup"} {
 		mux.Handle(route, account)
 	}
 
@@ -138,7 +147,9 @@ func main() {
 	mux.HandleFunc("/audio/local", localVoiceSpeechHandler(localVoiceHTTPClient))
 	mux.HandleFunc("/audio/local/voices", localVoiceVoicesHandler(localVoiceHTTPClient))
 	mux.HandleFunc("/audio/key", voiceKeyHandler(systemVoiceKeyStore{}))
-	mux.Handle("/live/app", newLiveAppHandler())
+	liveApp := newLiveAppHandler()
+	mux.Handle("/live/app", liveApp)
+	mux.Handle("POST /live/app/world", liveApp)
 	mux.Handle("/buzz/members", newBuzzMembersHandler(runBuzzRead))
 	buzzSession := newBuzzSession(runBuzzRead)
 	mux.Handle("/buzz/session", buzzSession)
@@ -167,6 +178,7 @@ func main() {
 	mux.HandleFunc("/opencode/auth/openai/disconnect", openCodeOpenAIDisconnectHandler)
 	mux.HandleFunc("/opencode/project/init", openCodeInitProjectHandler)
 	mux.HandleFunc("/opencode/project/create", openCodeCreateProjectHandler)
+	mux.HandleFunc("/opencode/project/open-folder", openCodeProjectOpenFolderHandler)
 	mux.HandleFunc("/opencode/project/check", openCodeCheckProjectHandler)
 	mux.HandleFunc("/opencode/project", openCodeGetProjectHandler)
 	mux.HandleFunc("/opencode/project/history", openCodeProjectHistoryHandler)
@@ -175,6 +187,7 @@ func main() {
 	mux.HandleFunc("/project-book/story", projectBookStoryHandler)
 	mux.HandleFunc("/project-book/models", projectBookModelsHandler)
 	mux.HandleFunc("/settings/project-book", projectBookWritingSettingsHandler)
+	mux.HandleFunc("/settings/models", modelSelectionSettingsHandler)
 	mux.HandleFunc("/project-book/media", projectBookMediaHandler)
 	mux.HandleFunc("/opencode/project/pick", openCodePickProjectFolderHandler)
 	mux.HandleFunc("/opencode/instructions/files/pick", openCodePickInstructionFilesHandler)
@@ -222,6 +235,7 @@ func main() {
 		defer stopDesktopProcessGroup()
 		go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
 	}
+	companion.startRecentRunRecovery()
 	go warmStudioMetadataCache()
 	shutdownDone := make(chan struct{})
 	go func() {

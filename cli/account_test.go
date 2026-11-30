@@ -106,7 +106,7 @@ func TestLoginBindsProofAndSavesBeforeBrowserCompletion(t *testing.T) {
 	defer server.Close()
 	client := &accountClient{config: accountConfig{APIURL: server.URL, LoginURL: "https://glowbom.com/draw/"},
 		http: server.Client(), store: store, out: &output, open: func(_ context.Context, u string) error { opened = u; return nil }}
-	if err := client.login(context.Background(), false, true); err != nil {
+	if err := client.login(context.Background(), false, true, ""); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(opened, "flow=cli") || strings.Contains(opened, "deviceCode") || strings.Contains(opened, "codeVerifier") || strings.Contains(opened, "ABCD") {

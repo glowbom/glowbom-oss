@@ -6,7 +6,8 @@ description: Download a starter, connect your account, and export saved work int
 Glowbom CLI is the command-line tool for local Glowbom projects. Use its starter
 and export commands to prepare project folders for [Desktop](./desktop) or
 [OSS](./glowbom-oss). The `glowbom start` command launches the OSS backend and
-browser interface.
+browser interface. Follow the [CLI installation instructions](./glowbom-oss#install-the-cli)
+to make the command available in your terminal.
 
 These commands are implemented in the current source. If your installed release
 does not recognize one, follow the
@@ -127,12 +128,19 @@ Use `glowbom export --help` for the options.
 ```bash
 glowbom generate-image "A friendly robot" --output robot.png
 glowbom generate-image "Combine this character and setting" --ref character.png --ref garden.jpg --source nano-banana --output combined.png
+glowbom generate-image "An illustration of this garden in spring" --source grok-imagine-image-2.0 --ref garden.jpg
 ```
 
 Image generation uses your Glowbom allowance. Results save in your current
 directory unless you choose another output path. Repeat `--ref` to use multiple
 local images or HTTPS image URLs. Run `glowbom generate-image --help` for all
 options.
+
+The updated CLI and hosted service add Grok Imagine Image 2.0. One square 1K
+image reserves 9.6 Glowbom credits plus 2.4 credits per reference, with up to five
+references. New Grok and ElevenLabs images use a temporary download link. If
+a download fails, check your account before starting another paid generation.
+Older ElevenLabs jobs can still be checked with their original `--request-id`.
 
 ## Sign out
 

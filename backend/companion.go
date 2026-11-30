@@ -13,6 +13,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -67,28 +68,29 @@ type companionManager struct {
 }
 
 type companionSession struct {
-	mu            sync.Mutex
-	pairing       companionPairing
-	host          string
-	expires       time.Time
-	projects      map[string]companionProject
-	jobs          map[string]*companionJob
-	buildModels   map[string]companionBuildModel
-	buildTargets  map[string][]string
-	attachments   map[string]companionAttachment
-	uploadsActive int
-	uploadBytes   int64
-	modelRevision uint64
-	api           http.Handler
-	previews      *projectPreviewManager
-	now           func() time.Time
-	ctx           context.Context
-	cancel        context.CancelFunc
-	server        *http.Server
-	timer         *time.Timer
-	manager       *companionManager
-	browserMu     sync.Mutex
-	browsers      map[string]*companionBrowserSession
+	mu             sync.Mutex
+	pairing        companionPairing
+	host           string
+	expires        time.Time
+	projects       map[string]companionProject
+	currentProject *companionCurrentProject
+	jobs           map[string]*companionJob
+	buildModels    map[string]companionBuildModel
+	buildTargets   map[string][]string
+	attachments    map[string]companionAttachment
+	uploadsActive  int
+	uploadBytes    int64
+	modelRevision  uint64
+	api            http.Handler
+	previews       *projectPreviewManager
+	now            func() time.Time
+	ctx            context.Context
+	cancel         context.CancelFunc
+	server         *http.Server
+	timer          *time.Timer
+	manager        *companionManager
+	browserMu      sync.Mutex
+	browsers       map[string]*companionBrowserSession
 	// Tests replace the LAN listener with an isolated loopback listener.
 	browserListen         func(string, string) (net.Listener, error)
 	localChatPath         string
@@ -242,6 +244,10 @@ func (m *companionManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		m.buildModel(w, r)
 		return
 	}
+	if r.URL.Path == "/companion/builds" {
+		m.projectBuildActivity(w, r)
+		return
+	}
 	if r.URL.Path == "/companion/cancel" {
 		m.cancelJob(w, r)
 		return
@@ -268,6 +274,8 @@ func (m *companionManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var request struct {
 			Address      string   `json:"address"`
 			ProjectPaths []string `json:"projectPaths"`
+			Scope        string   `json:"scope"`
+			Model        string   `json:"model"`
 		}
 		if !companionDecode(w, r, &request, 32<<10) {
 			return
@@ -280,13 +288,38 @@ func (m *companionManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Choose this computer's private network address.", http.StatusBadRequest)
 			return
 		}
-		projects, err := companionProjects(request.ProjectPaths)
+		var projects map[string]companionProject
+		var current *companionCurrentProject
+		var err error
+		switch request.Scope {
+		case "":
+			if request.Model != "" {
+				http.Error(w, "Choose the current project to share a model.", http.StatusBadRequest)
+				return
+			}
+			projects, err = companionProjects(request.ProjectPaths)
+		case companionCurrentProjectScope:
+			current, err = selectedCompanionProject(request.ProjectPaths)
+			if err == nil {
+				projects = map[string]companionProject{current.ID: current.companionProject}
+			}
+		default:
+			http.Error(w, "Unknown phone connection scope.", http.StatusBadRequest)
+			return
+		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if err := m.enable(request.Address, projects); err != nil {
-			http.Error(w, "Could not open the companion connection. Check the selected network.", http.StatusServiceUnavailable)
+		if err := m.enable(r.Context(), request.Address, projects, current, request.Model); err != nil {
+			switch {
+			case errors.Is(err, errCompanionConnectionActive):
+				http.Error(w, err.Error(), http.StatusConflict)
+			case errors.Is(err, errCompanionInitialModel):
+				http.Error(w, err.Error(), http.StatusBadRequest)
+			default:
+				http.Error(w, "Could not open the companion connection. Check the selected network.", http.StatusServiceUnavailable)
+			}
 			return
 		}
 		writeJSON(w, m.status())
@@ -296,12 +329,29 @@ func (m *companionManager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (m *companionManager) enable(address string, projects map[string]companionProject) error {
+func (m *companionManager) enable(parent context.Context, address string, projects map[string]companionProject, current *companionCurrentProject, model string) error {
+	now := m.now()
+	expires := now.Add(companionLifetime)
+	ctx, cancel := context.WithCancel(context.Background())
+	session := &companionSession{
+		expires: expires, projects: projects, currentProject: current, jobs: map[string]*companionJob{},
+		api: m.api, previews: m.previews, now: m.now, ctx: ctx, cancel: cancel, manager: m,
+	}
+	enabled := false
+	defer func() {
+		if !enabled {
+			cancel()
+		}
+	}()
+	if current != nil && model != "" {
+		if err := session.validateModel(parent, model); err != nil {
+			return fmt.Errorf("%w: %s", errCompanionInitialModel, err)
+		}
+		session.setModel(current.companionProject, model, "desktop")
+	}
 	for _, project := range projects {
 		m.loadProjectRuns(project.path)
 	}
-	now := m.now()
-	expires := now.Add(companionLifetime)
 	certificate, fingerprint, err := companionCertificate(address, now, expires)
 	if err != nil {
 		return err
@@ -314,25 +364,32 @@ func (m *companionManager) enable(address string, projects map[string]companionP
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithCancel(context.Background())
 	name, _ := os.Hostname()
 	name = companionPairingDeviceName(name)
 	if name == "" {
 		name = "Glowbom Desktop"
 	}
-	session := &companionSession{
-		host: listener.Addr().String(), expires: expires, projects: projects, jobs: map[string]*companionJob{},
-		api: m.api, previews: m.previews, now: m.now, ctx: ctx, cancel: cancel, manager: m,
-	}
+	session.host = listener.Addr().String()
 	session.pairing = companionPairing{Version: 1, Name: name, URL: "https://" + session.host + companionPrefix,
 		Token: hex.EncodeToString(secret), CertificateSHA256: fingerprint, ExpiresAt: expires.UTC().Format(time.RFC3339)}
 	session.pairingBridge = newCompanionPairingBridge(session, m.registerDiscovery)
 	session.server = &http.Server{Handler: session, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second,
 		MaxHeaderBytes: 8 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certificate}}}
-	session.timer = time.AfterFunc(companionLifetime, session.close)
 	m.mu.Lock()
 	previous := m.session
+	if parent.Err() != nil {
+		m.mu.Unlock()
+		_ = listener.Close()
+		return parent.Err()
+	}
+	if current != nil && previous != nil && previous.ctx.Err() == nil && m.now().Before(previous.expires) {
+		m.mu.Unlock()
+		_ = listener.Close()
+		return errCompanionConnectionActive
+	}
+	session.timer = time.AfterFunc(companionLifetime, session.close)
 	m.session = session
+	enabled = true
 	m.mu.Unlock()
 	if previous != nil {
 		previous.close()
@@ -377,15 +434,20 @@ func (m *companionManager) Close() {
 }
 
 func (m *companionManager) status() map[string]any {
-	status := map[string]any{"active": false, "interfaces": m.interfaces(), "jobs": m.runSnapshots(true)}
+	status := map[string]any{"active": false, "supportsCurrentProject": true, "interfaces": m.interfaces()}
 	m.mu.Lock()
 	session := m.session
 	m.mu.Unlock()
 	if session == nil || session.ctx.Err() != nil || !m.now().Before(session.expires) {
+		status["jobs"] = m.runSnapshots(nil)
 		return status
 	}
 	status["active"], status["pairing"] = true, session.pairing
-	status["jobs"] = m.runSnapshots(true)
+	if project := session.currentProject; project != nil {
+		status["scope"] = companionCurrentProjectScope
+		status["sharedProject"] = map[string]string{"name": project.Name, "path": project.path}
+	}
+	status["jobs"] = m.runSnapshots(session.currentProject)
 	status["buildModels"] = session.buildModelList(true)
 	if session.pairingBridge != nil {
 		status["discovery"], status["pairingRequests"] = session.pairingBridge.snapshot()

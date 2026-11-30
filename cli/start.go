@@ -110,7 +110,7 @@ func runStart(args []string) int {
 		return 1
 	}
 
-	if err := prepareFolderPicker(ctx); err != nil {
+	if err := prepareFolderPicker(ctx, options.InstallFolderPicker); err != nil {
 		if ctx.Err() != nil {
 			return 0
 		}
@@ -273,7 +273,7 @@ func runStart(args []string) int {
 func findGlowbomRoot() (string, error) {
 	exe, err := os.Executable()
 	if err == nil {
-		if root, ok := searchGlowbomRoot(filepath.Dir(exe)); ok {
+		if root, ok := installedGlowbomRoot(exe); ok {
 			return root, nil
 		}
 	}
@@ -286,13 +286,24 @@ func findGlowbomRoot() (string, error) {
 		return root, nil
 	}
 
-	return "", fmt.Errorf("cannot find the Glowbom OSS checkout root (expected sibling backend/ and web/ directories). Run from the glowbom-oss repo root or one of its subdirectories")
+	return "", fmt.Errorf("cannot find the Glowbom OSS backend and web interface. Run the OSS installer again or start from a Glowbom OSS checkout")
+}
+
+func installedGlowbomRoot(executable string) (string, bool) {
+	// The user-facing command can be a link to the binary in the installed runtime.
+	resolved, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return "", false
+	}
+	return searchGlowbomRoot(filepath.Dir(resolved))
 }
 
 func searchGlowbomRoot(start string) (string, bool) {
 	dir := start
 	for {
-		if isDir(filepath.Join(dir, "backend")) && isDir(filepath.Join(dir, "web")) {
+		// Software projects often have backend/ and web/ directories of their own.
+		driver, err := os.Stat(filepath.Join(dir, "backend", "opencode_driver.go"))
+		if err == nil && driver.Mode().IsRegular() && isDir(filepath.Join(dir, "web")) {
 			return dir, true
 		}
 		parent := filepath.Dir(dir)

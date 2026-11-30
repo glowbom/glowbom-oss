@@ -24,7 +24,7 @@ type discoveredStack struct {
 }
 
 // Discovery reads bounded project metadata. It never runs tools or saves settings.
-func discoverProjectStacks(project string, defs []previewDefinition) ([]discoveredStack, bool, error) {
+func discoverProjectStacks(project string, defs []previewDefinition, removed ...removedProjectStack) ([]discoveredStack, bool, error) {
 	project, err := filepath.EvalSymlinks(project)
 	if err != nil {
 		return nil, false, err
@@ -55,6 +55,21 @@ func discoverProjectStacks(project string, defs []previewDefinition) ([]discover
 	known := map[string]previewDefinition{}
 	for _, d := range defs {
 		known[filepath.Clean(d.Directory)] = d
+	}
+	// A removed stack may use a symlink or share a folder with another active stack.
+	hiddenFolders := map[string]bool{}
+	for _, record := range removed {
+		dir := filepath.Clean(record.Directory)
+		hiddenFolders[dir] = true
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(project, dir)); err == nil {
+			hiddenFolders[resolved] = true
+		}
+	}
+	for dir := range known {
+		delete(hiddenFolders, dir)
+		if resolved, err := filepath.EvalSymlinks(filepath.Join(project, dir)); err == nil {
+			delete(hiddenFolders, resolved)
+		}
 	}
 	manifestNames := map[string]string{}
 	var manifest struct {
@@ -106,6 +121,10 @@ func discoverProjectStacks(project string, defs []previewDefinition) ([]discover
 		count++
 		full, err := filepath.EvalSymlinks(filepath.Join(project, dir))
 		if err != nil || !isPathWithin(project, full) {
+			return
+		}
+		hidden := hiddenFolders[dir] || hiddenFolders[full]
+		if hidden && dir != "." && dir != "apple" && dir != "android" {
 			return
 		}
 		if canonical[full] {
@@ -193,6 +212,9 @@ func discoverProjectStacks(project string, defs []previewDefinition) ([]discover
 					break
 				}
 			}
+		}
+		if hidden && !(dir == "apple" && item.Preset == "swiftui") && !(dir == "android" && item.Preset == "kotlin") {
+			item.Stack = ""
 		}
 		if label := manifestNames[dir]; label != "" {
 			item.Name = label

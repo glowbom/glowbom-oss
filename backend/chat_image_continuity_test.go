@@ -258,3 +258,47 @@ func TestChatPrototypeCapturesPreviousImageBeforeTheModelRuns(t *testing.T) {
 		t.Fatal("prototype continuity did not complete", response.Code, calls, response.Body.String())
 	}
 }
+
+func TestChatImagesEmptyImportedSlotsDoNotRequirePreviousReferences(t *testing.T) {
+	previous := `<!doctype html><html><img id="one" src="about:blank"><img id="two" src="about:blank"><img id="three" src="about:blank"><img id="four" src="about:blank"></html>`
+	next := `<!doctype html><html><img id="one" src="glowbomimages:A garden"><img id="two" src="glowbomimages:A mountain"><img id="three" src="glowbomimages:A harbor"><img id="four" src="glowbomimages:A forest"></html>`
+	isolateProjectIconCredentials(t)
+	root, record := chatImagesFixture(t, previous)
+	snapshot, err := capturePrototypeImageReferences(root, previous)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.byKey) != 0 {
+		t.Fatal("empty imported slots became previous-image references")
+	}
+	if err := saveChatPrototype(root, next, previous, nil, "test/model", nil, &record); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {
+		calls++
+		reference, prompt := chatPersonalizationReference(t, r, "xai-api", false)
+		if reference != "" || strings.Contains(prompt, "supplied reference") {
+			t.Fatal("an empty imported slot supplied a previous image")
+		}
+		return iconProviderResponse(projectIconTestImage(t, "png")), nil
+	})
+	final, warnings, err := materializeChatImages(context.Background(), root, record, next, chatImageOptions{SourceID: "xai-api", APIKey: "image-key", previousImages: snapshot}, func(map[string]any) {})
+	if err != nil || calls != 4 || len(warnings) != 0 || strings.Contains(final, "glowbomimages:") {
+		t.Fatal("empty imported slots blocked requested images", calls, warnings, err)
+	}
+}
+
+func TestChatImagesMissingPreviousAssetStillBlocksUnreferencedReplacement(t *testing.T) {
+	previous := `<!doctype html><html><img id="portrait" src="assets/missing-portrait.png"></html>`
+	next := `<!doctype html><html><img id="portrait" src="glowbomimages:Portrait in a green jacket"></html>`
+	root, record, snapshot, _ := chatContinuityFixture(t, previous, next, "other.png")
+	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("a missing real image must not silently become an unrelated replacement")
+		return nil, nil
+	})
+	final, warnings, err := materializeChatImages(context.Background(), root, record, next, chatImageOptions{SourceID: "xai-api", APIKey: "image-key", previousImages: snapshot}, func(map[string]any) {})
+	if err != nil || final != next || len(warnings) != 1 || !strings.Contains(warnings[0], "could not use its previous image as a reference") {
+		t.Fatal("missing previous image stopped reporting its skipped update", warnings, err)
+	}
+}

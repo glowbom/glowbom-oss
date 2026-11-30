@@ -143,6 +143,7 @@ func TestCodexImageCodexSelectedAccountAndIDTokenFallback(t *testing.T) {
 }
 
 func TestCodexImageRefreshPreservesOpenCodeRecords(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	oldToken := codexImageTestJWT("account", 1)
 	newToken := codexImageTestJWT("account", time.Now().Add(time.Hour).Unix())
 	contents, _ := json.Marshal(map[string]any{
@@ -191,6 +192,7 @@ func TestCodexImageRefreshPreservesOpenCodeRecords(t *testing.T) {
 }
 
 func TestCodexImageRefreshPreservesCodexMetadata(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t)
 	path := codexImageTestFallback(t, `{"tokens":{"access_token":"old-access","refresh_token":"old-refresh","account_id":"account","id_token":"old-id-token","expires_at":1000,"custom":"keep"},"last_refresh":"old","custom_top":"keep-top","OPENAI_API_KEY":null}`)
 	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
@@ -219,6 +221,7 @@ func TestCodexImageRefreshPreservesCodexMetadata(t *testing.T) {
 }
 
 func TestCodexImageRefreshNeverRestoresChangedCredentials(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, replacement := range []string{
 		`{}`,
 		`{"openai":{"type":"api","key":"new-api-key"}}`,
@@ -248,6 +251,7 @@ func TestCodexImageRefreshNeverRestoresChangedCredentials(t *testing.T) {
 }
 
 func TestCodexImageRefreshUsesConcurrentRotationWithoutRetry(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, codexImageTestOpenCode(t, "account", 1, "old-refresh"))
 	codexImageTestFallback(t, `{}`)
 	path := projectIconAuthFileCandidates()[0]
@@ -268,6 +272,7 @@ func TestCodexImageRefreshUsesConcurrentRotationWithoutRetry(t *testing.T) {
 }
 
 func TestCodexImageGenerationAndJSONEdits(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, reference := range []bool{false, true} {
 		t.Run(map[bool]string{false: "generation", true: "edit"}[reference], func(t *testing.T) {
 			isolateProjectIconCredentials(t, codexImageTestOpenCode(t, "account", time.Now().Add(time.Hour).Unix(), "refresh"))
@@ -321,6 +326,7 @@ func TestCodexImageGenerationAndJSONEdits(t *testing.T) {
 }
 
 func TestCodexImageErrorsAreSafeAndNeverReplay(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, tc := range []struct {
 		status int
 		code   string
@@ -350,6 +356,7 @@ func TestCodexImageErrorsAreSafeAndNeverReplay(t *testing.T) {
 }
 
 func TestCodexImageRefreshErrorsAreSafe(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, codexImageTestOpenCode(t, "account", 1, "secret-refresh"))
 	codexImageTestFallback(t, `{}`)
 	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
@@ -363,6 +370,7 @@ func TestCodexImageRefreshErrorsAreSafe(t *testing.T) {
 }
 
 func TestCodexImageInvalidResponseAndReference(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, body := range []string{`{}`, `{"data":[]}`, `{"data":[{"b64_json":""}]}`, `{"data":[{"b64_json":"not-base64"}]}`, `{"data":[{"b64_json":"aGVsbG8="}]}`} {
 		t.Run(body, func(t *testing.T) {
 			isolateProjectIconCredentials(t, `{"openai":{"type":"oauth","access":"opaque","account_id":"account"}}`)
@@ -389,6 +397,7 @@ func TestCodexImageInvalidResponseAndReference(t *testing.T) {
 }
 
 func TestCodexImageCancellationAndDeadline(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, `{"openai":{"type":"oauth","access":"opaque","account_id":"account"}}`)
 	codexImageTestFallback(t, `{}`)
 	ctx, cancel := context.WithCancel(context.Background())

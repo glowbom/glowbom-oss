@@ -25,10 +25,10 @@ export const studioVideoModels: readonly StudioVideoModel[] = [
   { ...grokDurations, sourceId: 'xai-subscription', id: 'grok-imagine-video', name: 'Grok Imagine Video', resolutions: ['480p', '720p'], pricesPerSecondUSD: {}, pricingURL: 'https://grok.com' },
   { ...grokDurations, sourceId: 'xai-subscription', id: 'grok-imagine-video-1.5', name: 'Grok Imagine Video 1.5', resolutions: ['480p', '720p', '1080p'], pricesPerSecondUSD: {}, pricingURL: 'https://grok.com' },
 ];
+// Subscription media must be explicitly advertised by the backend.
 export const studioVideoSources = [
   { id: 'xai-api', name: 'SpaceXAI API', provider: 'SpaceXAI', requiresApiKey: true },
   { id: 'veo-api', name: 'Google API', provider: 'Google', requiresApiKey: true },
-  { id: 'xai-subscription', name: 'Grok subscription', provider: 'SpaceXAI', requiresApiKey: false },
 ] as const;
 
 export function studioVideoModel(sourceId: string, modelId = ''): StudioVideoModel {
@@ -44,7 +44,8 @@ export function studioVideoDurations(options: Pick<StudioVideoOptions, 'sourceId
   return model.durations || Array.from({ length: model.maxDurationSeconds - model.minDurationSeconds + 1 }, (_, index) => index + model.minDurationSeconds);
 }
 export function normalizeStudioVideoOptions(value: Partial<StudioVideoOptions>): StudioVideoOptions {
-  const sourceId = studioVideoSources.some((source) => source.id === value.sourceId) ? value.sourceId! : 'xai-api';
+  // Keep saved subscription drafts intact. The capability catalog controls generation access.
+  const sourceId = studioVideoModels.some((model) => model.sourceId === value.sourceId) ? value.sourceId! : 'xai-api';
   const model = studioVideoModel(sourceId, value.modelId);
   const options: StudioVideoOptions = { sourceId, modelId: model.id, resolution: model.resolutions.includes(value.resolution || '') ? value.resolution! : model.defaultResolution, durationSeconds: value.durationSeconds || model.defaultDurationSeconds, aspectRatio: model.aspectRatios.includes(value.aspectRatio || '') ? value.aspectRatio! : '16:9' };
   const durations = studioVideoDurations(options);

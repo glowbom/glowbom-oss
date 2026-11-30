@@ -15,7 +15,7 @@ const usage = `glowbom - terminal-first local AI coding agent for Glowbom OSS
 
 Usage:
   glowbom start [project-path] [options]
-                                Start Glowbom OSS from this checkout and open the browser
+                                Start Glowbom OSS and open the browser
   glowbom doctor                Check environment dependencies
   glowbom login [--no-browser] [--device-auth]
                               Connect your optional Glowbom account
@@ -31,11 +31,13 @@ Usage:
   glowbom export [--output NEW_DIRECTORY]
                               Combine your saved generation and starter into one project
   glowbom desktop [command]     Work with an open Glowbom Desktop task session
+  glowbom uninstall [options]   Remove this installation, keeping saved data
   glowbom version               Print version info
   glowbom help                  Show this help
 
 Start options:
   --no-browser                   Start without opening the browser
+  --install-folder-picker        Set up the optional Linux folder chooser
   --show-local-auth              Explicitly print local development credentials
   --web-dir ABSOLUTE_DIRECTORY   Use another compatible web shell
   --backend-port PORT            Backend port (default 4569)
@@ -44,7 +46,7 @@ Start options:
   --instance NAME                Local instance name (default oss)
 
 Examples:
-  glowbom start                   Start Glowbom OSS from the current checkout
+  glowbom start                   Start Glowbom OSS
   glowbom start --no-browser      Start Glowbom OSS without opening a browser
   glowbom start --show-local-auth Start Glowbom OSS and print local dev auth credentials
   glowbom start /path/to/project  Start Glowbom OSS and print a project path hint
@@ -65,6 +67,8 @@ func run(args []string) int {
 	}
 
 	switch args[0] {
+	case "uninstall":
+		return runUninstallCommand(args[1:])
 	case "login", "account", "logout":
 		return runAccountCommand(args[0], args[1:])
 	case "generate-image":

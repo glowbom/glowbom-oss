@@ -97,7 +97,7 @@ func parseCursorModels(text string) []chatModel {
 		if id == "" || name == "" {
 			continue
 		}
-		models = append(models, chatModel{ID: "cursor/" + id, Name: name, Provider: "Cursor"})
+		models = append(models, chatModel{ID: "cursor/" + id, Name: name, Provider: "Cursor", Connection: modelConnection("cursor/"+id, "")})
 	}
 	return models
 }

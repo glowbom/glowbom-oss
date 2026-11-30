@@ -10,7 +10,7 @@ Build or install the updated CLI and restart the updated backend. `glowbom start
 passes its own executable path as `GLOWBOM_CLI_BIN`. When starting the backend
 manually, set that variable to an absolute path or put the updated `glowbom` on
 PATH. The CLI and backend keep using the same account API configuration and
-credential store. There are no new dependencies or hosted deployments.
+credential store.
 
 All endpoints require the local backend bearer token, even when other development
 routes have authentication disabled. The normal origin checks also apply. Responses
@@ -20,8 +20,9 @@ CLI credential store; the bridge never returns them, CLI stderr, or login output
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /account/status` | Runs `glowbom account --json`, validates version 1, and returns only the allowed status fields. |
-| `POST /account/login` | Starts `glowbom login` in the background; returns 202 with `state: pending`. Repeated requests during login join the same attempt. |
-| `GET /account/login` | Returns `idle`, `pending`, `complete`, `failed`, or `canceled`. Completion means credentials were saved; read account status next. |
+| `POST /account/login` | Starts ordinary browser sign-in. Repeated ordinary requests join the same pending attempt. |
+| `POST /account/login/review` | Accepts a private invite in the JSON field `reviewCode`. Returns 202 with `state: pending` and `review: true`. The reviewer confirms the account in their browser. Another login in progress returns 409. |
+| `GET /account/login` | Returns `idle`, `pending`, `complete`, `failed`, or `canceled`. The `review` field identifies a private review login. After completion, read account status to see the saved account. |
 | `POST /account/login/cancel` | Requests cancellation of the active login. Poll until it settles before another credential operation. |
 | `POST /account/logout` | Runs `glowbom logout`; returns `signed_out` only on success. This affects the shared local CLI account. |
 | `POST /account/project` | Runs `glowbom export --output` into a new folder inside the posted `parent` directory. Returns the created `path`, plus the saved prompt and drawing when `glowbom.json` lists them. This is a one-time download of the current saved project. |

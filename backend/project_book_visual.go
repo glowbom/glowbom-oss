@@ -221,6 +221,7 @@ func drawProjectBookVisual(ctx context.Context, projectPath, source, runID, pref
 }
 
 func drawProjectBookVisualWithFallback(ctx context.Context, projectPath, source, runID, preferredModel string, fallbackModel *string, retryParts ...string) (projectBook, bool, error) {
+	ctx = captureModelSelection(ctx)
 	var book projectBook
 	projectBookMu.Lock()
 	root, name, err := openProjectBookProject(projectPath)

@@ -53,7 +53,14 @@ func TestCodexAppServerImageHelperProcess(t *testing.T) {
 			os.Exit(8)
 		}
 	}
-	required := []string{`model_provider="openai"`, "features.image_generation=true", "features.shell_tool=false", "features.hooks=false", "mcp_servers={}"}
+	required := []string{
+		`model_provider="openai"`, "features.image_generation=true", "features.omit_app_server_notification_media=false",
+		"features.code_mode=false", "features.code_mode_host=true",
+		"features.shell_tool=false", "features.unified_exec=false", "features.multi_agent=false",
+		"features.apps=false", "features.plugins=false", "features.remote_plugin=false", "features.hooks=false",
+		"features.browser_use=false", "features.in_app_browser=false", "features.computer_use=false",
+		"mcp_servers={}", `web_search="disabled"`,
+	}
 	arguments := strings.Join(os.Args, "\n")
 	for _, arg := range required {
 		if !strings.Contains(arguments, arg) {
@@ -102,6 +109,10 @@ func TestCodexAppServerImageHelperProcess(t *testing.T) {
 			}
 			result = map[string]any{"config": map[string]any{"mcp_servers": map[string]any{"inherited-server": map[string]string{"url": "https://must-not-run.invalid", "token": "secret-token"}, "server.with.dots": map[string]string{"token": "secret-token"}}}}
 		case "thread/start":
+			instructions, _ := request.Params["developerInstructions"].(string)
+			if !strings.Contains(instructions, "built-in tool dispatcher") || !strings.Contains(instructions, "Do not run shell commands or external scripts") || strings.Contains(instructions, "Do not access files, execute code") {
+				os.Exit(22)
+			}
 			if request.Params["ephemeral"] != true || request.Params["approvalPolicy"] != "never" || request.Params["sandbox"] != "workspace-write" {
 				os.Exit(13)
 			}
@@ -206,6 +217,7 @@ func TestCodexAppServerImageAvailability(t *testing.T) {
 }
 
 func TestCodexAppServerImageNativeResults(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, scenario := range []string{"success", "reference", "saved-file", "retry"} {
 		t.Run(scenario, func(t *testing.T) {
 			want := mockCodexAppServerImages(t, scenario)
@@ -222,6 +234,7 @@ func TestCodexAppServerImageNativeResults(t *testing.T) {
 }
 
 func TestCodexAppServerImageFailuresStaySafe(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, scenario := range []string{"api-key", "unsupported", "rpc-error", "approval", "no-image", "invalid-image", "terminal-error", "inherited-active-tool"} {
 		t.Run(scenario, func(t *testing.T) {
 			mockCodexAppServerImages(t, scenario)
@@ -235,6 +248,7 @@ func TestCodexAppServerImageFailuresStaySafe(t *testing.T) {
 }
 
 func TestCodexAppServerImageCancellation(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	mockCodexAppServerImages(t, "wait")
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
@@ -264,6 +278,7 @@ func TestCodexAppServerImageRejectsArtifactEscape(t *testing.T) {
 }
 
 func TestCodexAppServerImageInvalidReferenceDoesNotStartCLI(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	previous := codexAppServerImageCommand
 	codexAppServerImageCommand = func(context.Context, string, ...string) *exec.Cmd {
 		t.Fatal("invalid reference started Codex")
@@ -277,6 +292,7 @@ func TestCodexAppServerImageInvalidReferenceDoesNotStartCLI(t *testing.T) {
 }
 
 func TestCodexAppServerImageMissingCLI(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_CODEX_BIN", filepath.Join(t.TempDir(), "missing-codex"))
 	_, err := callCodexAppServerImageGeneration(context.Background(), "test", "", "1:1")
 	var failure *codexAppServerImageFailure

@@ -152,6 +152,9 @@ func resolveStudioVideoKey(ctx context.Context, source, explicit string, useSave
 		return "", err
 	}
 	if source == "xai-subscription" {
+		if err := requireGrokSubscriptionMedia(); err != nil {
+			return "", err
+		}
 		if strings.TrimSpace(explicit) != "" {
 			return "", errors.New("Subscription video uses the connected Grok account.")
 		}

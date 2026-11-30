@@ -21,6 +21,21 @@ point you toward a useful first step.
 
 <LocalAISetup />
 
+## Use an Ollama model with OpenCode 2
+
+Start Ollama on the computer that runs OpenCode. Run `ollama list` to see
+which models you have downloaded. OpenCode 2 discovers local completion
+models at `http://127.0.0.1:11434`. Open `opencode` and type `/models` to
+see them.
+
+For a Glowbom OSS build, choose a model that supports tools. Select **OpenCode**
+under **Settings → Coding agent**, refresh the model list beside **Build**, and
+select your model. Try a small change in a local project folder.
+
+If Ollama runs on another machine, set `providers.ollama.settings.baseURL` in
+your OpenCode 2 configuration to that server’s URL, including `/v1`. Restart
+Glowbom after editing the configuration. [OpenCode configuration locations](https://opencode.ai/docs/config/#locations) · [OpenCode 2 Ollama setup](https://opencode.ai/docs/providers/#ollama)
+
 ## Connect a downloaded model in Glowbom
 
 Open **Settings → Tools → Local AI**, or choose **Set up local AI** at the
@@ -70,16 +85,13 @@ model MIT licensed; the community upload has its own page and files to review.
 
    Ask it a short question to confirm it responds. Type `/bye` to leave the
    terminal chat. Keep the Ollama app running for the next steps.
-3. Use **Connect & test** in Glowbom as described above. For manual setup,
-   add the following Ollama provider to your existing OpenCode configuration.
-   OpenCode's [Ollama setup guide](https://opencode.ai/docs/providers/#ollama)
-   explains where `opencode.json` lives. If you already use other providers,
-   merge this `ollama` entry into your existing `provider` object rather than
-   replacing the file:
+3. Use **Connect & test** in Glowbom Desktop. For manual setup with OpenCode 2,
+   follow [the Ollama discovery steps](#use-an-ollama-model-with-opencode-2).
+   If you use OpenCode 1, merge this `ollama` entry into the `provider` object
+   in your existing `opencode.json`. [OpenCode 1 Ollama setup](https://opencode.ai/v1/docs/providers/#ollama)
 
    ```json
    {
-     "$schema": "https://opencode.ai/config.json",
      "provider": {
        "ollama": {
          "npm": "@ai-sdk/openai-compatible",
@@ -121,9 +133,10 @@ model MIT licensed; the community upload has its own page and files to review.
    OpenCode's coding workflow needs a longer context, which also uses more
    memory. Review and test the result before using it in a real project.
 
-If the model does not appear after refreshing, check that Ollama is running, the model name in
-`opencode.json` matches `ollama list`, and `opencode models ollama` lists the
-configured model. `ollama ps`
+If the model does not appear after refreshing, make sure Ollama is running
+and `ollama list` includes the expected model tag. In OpenCode, type `/models`
+to see whether the model is available. If you configured the model ID by hand,
+use the exact tag from `ollama list`. `ollama ps`
 shows the loaded model and its allocated context after a request. The Ollama
 model page reports a large maximum context, but the memory your computer can
 actually allocate is the useful limit.

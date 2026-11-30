@@ -109,6 +109,7 @@ export interface GlowbomTarget {
 
 export interface OpenCodeProject {
   name: string;
+  kind?: string;
   version: string;
   description?: string;
   bundleID?: string;
@@ -172,6 +173,7 @@ export interface OpenCodeGenerateIconResponse {
 
 export interface OpenCodeProjectEnvelope {
   success: boolean;
+  path?: string;
   project?: OpenCodeProject;
   paths?: Record<string, string>;
   existingTargets?: string[];
@@ -203,6 +205,9 @@ export interface OpenCodeProjectHistoryAttachment extends OpenCodeInstructionPic
 
 export interface OpenCodeProjectHistoryEntry {
   id: string;
+  runId?: string;
+  model?: string;
+  request?: string;
   timestamp: string;
   instructions: string;
   taskType: string;
@@ -318,7 +323,8 @@ export interface OpenCodePermission {
   type: string;
   message: string;
   pattern: string;
-  availableResponses?: Array<'once' | 'always' | 'session' | 'build' | 'all' | 'reject' | 'cancel'>;
+  availableResponses?: OpenCodePermissionRespondRequest['response'][];
+  execPolicyAmendment?: string[];
   buildApprovalTool?: string;
 }
 
@@ -334,7 +340,7 @@ export interface OpenCodeQuestionRespondRequest {
 export interface OpenCodePermissionRespondRequest {
   sessionID: string;
   permissionID: string;
-  response: 'once' | 'always' | 'session' | 'build' | 'all' | 'reject' | 'cancel';
+  response: 'once' | 'always' | 'session' | 'build' | 'all' | 'execpolicy' | 'reject' | 'cancel';
   projectPath?: string;
 }
 

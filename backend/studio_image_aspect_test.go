@@ -24,6 +24,7 @@ func studioAspectTestImage(t *testing.T, width, height int) []byte {
 }
 
 func TestStudioImageAspectMetadataMatchesGeneratedPixels(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateStudioProgress(t)
 	t.Setenv(grokSubscriptionMediaFlag, "1")
 	for _, source := range []string{"openai-subscription", "xai-subscription"} {
@@ -99,6 +100,7 @@ func TestStudioImageAspectMetadataMatchesGeneratedPixels(t *testing.T) {
 }
 
 func TestStudioImageAspectMismatchIsNotSavedOrReplayed(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateStudioProgress(t)
 	t.Setenv(grokSubscriptionMediaFlag, "1")
 	for _, source := range []string{"openai-subscription", "xai-subscription"} {
@@ -123,6 +125,7 @@ func TestStudioImageAspectMismatchIsNotSavedOrReplayed(t *testing.T) {
 }
 
 func TestProjectIconAspectMismatchKeepsPreviousIcon(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv(grokSubscriptionMediaFlag, "1")
 	for _, source := range []string{"openai-subscription", "xai-subscription"} {
 		t.Run(source, func(t *testing.T) {

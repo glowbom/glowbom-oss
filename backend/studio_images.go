@@ -191,11 +191,12 @@ type xAIStoredCredential struct {
 }
 
 type xAICredential struct {
-	Bearer   string
-	Kind     string
-	AuthFile string
-	Refresh  string
-	Expires  int64
+	Bearer     string
+	Kind       string
+	AuthFile   string
+	Refresh    string
+	Expires    int64
+	OpenCodeID string
 }
 
 func studioAssetsDirectory() (string, error) {
@@ -284,9 +285,16 @@ func readXAIStoredCredentialWithSubscription(authFile string, allowSubscription 
 }
 
 func findXAICredential() (xAICredential, bool, error) {
+	return findXAICredentialContext(context.Background())
+}
+
+func findXAICredentialContext(ctx context.Context) (xAICredential, bool, error) {
 	environmentKey := strings.TrimSpace(os.Getenv("XAI_API_KEY"))
 	if !grokSubscriptionMediaEnabled() && environmentKey != "" {
 		return xAICredential{Bearer: environmentKey, Kind: "api-key"}, true, nil
+	}
+	if credential, handled, err := currentXAIOpenCodeSubscription(ctx); handled {
+		return credential, credential.Kind == "subscription", err
 	}
 	for _, path := range xAIMediaAuthFileCandidates() {
 		credential, ok, err := readXAIStoredCredential(path)
@@ -317,7 +325,7 @@ func resolveXAICredentialContext(ctx context.Context, forceRefresh bool) (xAICre
 		return xAICredential{}, err
 	}
 
-	credential, ok, err := findXAICredential()
+	credential, ok, err := findXAICredentialContext(ctx)
 	if err != nil {
 		return xAICredential{}, err
 	}
@@ -331,6 +339,9 @@ func resolveXAICredentialContext(ctx context.Context, forceRefresh bool) (xAICre
 		return credential, nil
 	}
 	if err := requireGrokSubscriptionMedia(); err != nil {
+		return xAICredential{}, err
+	}
+	if err := validateXAIOpenCodeCredential(credential, forceRefresh); err != nil {
 		return xAICredential{}, err
 	}
 	expiresSoon := credential.Expires > 0 && credential.Expires <= time.Now().Add(2*time.Minute).UnixMilli()
@@ -354,6 +365,12 @@ func refreshXAICredential(credential xAICredential, tokenURL string, client *htt
 }
 
 func refreshXAICredentialForVideo(credential xAICredential, tokenURL string, client *http.Client, contexts ...context.Context) (xAICredential, error) {
+	if err := requireGrokSubscriptionMedia(); err != nil {
+		return xAICredential{}, err
+	}
+	if credential.OpenCodeID != "" {
+		return xAICredential{}, errXAIOpenCodeReconnect
+	}
 	ctx, cancel := context.WithTimeout(imageRequestContext(contexts), 30*time.Second)
 	defer cancel()
 	form := url.Values{
@@ -416,6 +433,9 @@ func refreshXAICredentialForVideo(credential xAICredential, tokenURL string, cli
 }
 
 func persistXAICredential(credential xAICredential) error {
+	if credential.OpenCodeID != "" {
+		return errXAIOpenCodeReconnect
+	}
 	data, err := os.ReadFile(credential.AuthFile)
 	if err != nil {
 		return err
@@ -829,7 +849,7 @@ func studioImageGenerateHandler(w http.ResponseWriter, r *http.Request) {
 	if request.SourceID != "" || request.ModelID != "" || request.Resolution != "" || request.Quality != "" || request.APIKey != "" || request.UseSavedKey {
 		options, err = normalizeStudioImageOptions(options)
 		if err != nil {
-			if errors.Is(err, errGrokSubscriptionMediaDisabled) {
+			if errors.Is(err, errGrokSubscriptionMediaDisabled) || errors.Is(err, errChatGPTSubscriptionMediaDisabled) {
 				writeStudioProviderError(w, err, "The selected subscription image source is disabled.")
 				return
 			}
@@ -872,6 +892,13 @@ func studioImageGenerateHandler(w http.ResponseWriter, r *http.Request) {
 		if !studioImageContains([]string{"", "1:1", "16:9", "9:16"}, request.AspectRatio) {
 			http.Error(w, "Unsupported aspect ratio", http.StatusBadRequest)
 			return
+		}
+		// Keep legacy API clients, but do not move a subscription request to API billing.
+		if !grokSubscriptionMediaEnabled() {
+			if _, connected := findStudioVideoSubscription(); connected {
+				writeStudioProviderError(w, errGrokSubscriptionMediaDisabled, "Choose an image API source.")
+				return
+			}
 		}
 		// Preserve the old default transport for clients that send no source settings.
 		options.ModelID = xAIImageModel
@@ -1171,6 +1198,12 @@ func writeStudioProviderError(w http.ResponseWriter, err error, fallback string)
 
 // Use vetted messages for both the response and saved generation status.
 func studioProviderError(err error, fallback string) (string, int) {
+	if errors.Is(err, errXAIOpenCodeConnection) || errors.Is(err, errXAIOpenCodeReconnect) {
+		return err.Error(), http.StatusPreconditionFailed
+	}
+	if errors.Is(err, errChatGPTSubscriptionMediaDisabled) {
+		return errChatGPTSubscriptionMediaDisabled.Error(), http.StatusPreconditionFailed
+	}
 	if errors.Is(err, errGrokSubscriptionMediaDisabled) {
 		return errGrokSubscriptionMediaDisabled.Error(), http.StatusPreconditionFailed
 	}

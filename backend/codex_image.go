@@ -235,6 +235,9 @@ func codexImageHTTPClient(timeout time.Duration) *http.Client {
 }
 
 func resolveCodexImageSubscription(ctx context.Context) (codexImageCredential, error) {
+	if err := requireChatGPTSubscriptionMedia(); err != nil {
+		return codexImageCredential{}, err
+	}
 	codexImageAuthMu.Lock()
 	defer codexImageAuthMu.Unlock()
 	credential, ok := codexImageSubscription()
@@ -248,6 +251,9 @@ func resolveCodexImageSubscription(ctx context.Context) (codexImageCredential, e
 }
 
 func refreshCodexImageCredential(ctx context.Context, credential codexImageCredential) (codexImageCredential, error) {
+	if err := requireChatGPTSubscriptionMedia(); err != nil {
+		return codexImageCredential{}, err
+	}
 	if credential.Refresh == "" {
 		return codexImageCredential{}, &codexImageFailure{Code: "reconnect"}
 	}
@@ -431,6 +437,9 @@ func codexImageReferenceURI(reference string) (string, error) {
 }
 
 func codexImageSourceAvailability(ctx context.Context) (bool, string) {
+	if !chatGPTSubscriptionMediaEnabled() {
+		return false, "subscription_media_disabled"
+	}
 	transport := strings.TrimSpace(os.Getenv("GLOWBOM_CHATGPT_IMAGE_TRANSPORT"))
 	if codexAppServerImagesEnabled() {
 		available, code := codexAppServerImageAvailability(ctx)
@@ -452,6 +461,9 @@ func codexImageTransportError() error {
 
 // The opt-in transport lets Codex own login and native image generation.
 func callCodexImageGeneration(ctx context.Context, prompt, reference, aspect string) (string, error) {
+	if err := requireChatGPTSubscriptionMedia(); err != nil {
+		return "", err
+	}
 	if codexAppServerImagesEnabled() {
 		return callCodexAppServerImageGeneration(ctx, prompt, reference, aspect)
 	}

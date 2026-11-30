@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -25,6 +26,7 @@ type openCodeProjectHistoryEntryResponse struct {
 	ID                     string                                     `json:"id"`
 	Timestamp              string                                     `json:"timestamp"`
 	Instructions           string                                     `json:"instructions"`
+	Request                string                                     `json:"request,omitempty"`
 	TaskType               string                                     `json:"taskType"`
 	Status                 string                                     `json:"status,omitempty"`
 	OutputSummary          string                                     `json:"outputSummary,omitempty"`
@@ -100,8 +102,17 @@ func openCodeProjectHistoryHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntryResponse, error) {
-	historyRoot := filepath.Join(projectPath, "history")
-	entries, err := os.ReadDir(historyRoot)
+	descriptor, err := readProjectDescriptor(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	historyDir := buildHistoryDirectory(descriptor.Kind)
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), historyDir)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return []openCodeProjectHistoryEntryResponse{}, nil
@@ -126,9 +137,9 @@ func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntr
 			continue
 		}
 
-		entryDir := filepath.Join(historyRoot, folderName)
+		entryDir := filepath.Join(historyDir, folderName)
 		entryPath := filepath.Join(entryDir, "entry.json")
-		data, err := os.ReadFile(entryPath)
+		data, err := bookRead(root, entryPath, 20<<20)
 		if err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -153,13 +164,13 @@ func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntr
 		missingAttachmentCount := 0
 		for _, attachment := range record.Attachments {
 			filename := strings.TrimSpace(attachment.Filename)
-			if filename == "" {
+			if filename == "" || !filepath.IsLocal(filename) || filepath.Base(filename) != filename {
 				continue
 			}
 
 			archivedPath := filepath.Join(entryDir, filename)
-			info, statErr := os.Stat(archivedPath)
-			if statErr != nil || info.IsDir() {
+			info, statErr := root.Stat(archivedPath)
+			if statErr != nil || !info.Mode().IsRegular() {
 				missingAttachmentCount += 1
 				continue
 			}
@@ -180,13 +191,13 @@ func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntr
 			}
 
 			attachments = append(attachments, openCodeProjectHistoryAttachmentResponse{
-				Path:         archivedPath,
+				Path:         filepath.Join(projectPath, archivedPath),
 				Name:         filename,
 				Filename:     filename,
 				SizeBytes:    sizeBytes,
 				MimeType:     mimeType,
 				MediaType:    mediaType,
-				RelativePath: filepath.ToSlash(filepath.Join("history", folderName, filename)),
+				RelativePath: filepath.ToSlash(archivedPath),
 			})
 		}
 
@@ -200,6 +211,7 @@ func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntr
 				ID:                     strings.TrimSpace(record.ID),
 				Timestamp:              timestamp,
 				Instructions:           strings.TrimSpace(record.Instructions),
+				Request:                strings.TrimSpace(record.Request),
 				TaskType:               taskType,
 				Status:                 normalizeHistoryStatus(record.Status),
 				OutputSummary:          strings.TrimSpace(record.OutputSummary),
@@ -232,6 +244,13 @@ func loadProjectHistoryEntries(projectPath string) ([]openCodeProjectHistoryEntr
 	}
 
 	return result, nil
+}
+
+func buildHistoryDirectory(kind string) string {
+	if kind == existingFolderProjectKind {
+		return ".glowbom/history"
+	}
+	return "history"
 }
 
 func historyEntrySortTime(timestamp string, folderName string) time.Time {

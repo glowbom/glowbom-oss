@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test';
 import { loadMediaApprovalImageSources, loadMediaApprovalVideoSources } from '../src/lib/media-approval-sources';
 import { mediaApprovalSourceError } from '../src/lib/media-approval';
-import { studioImageSources, type StudioImageSource } from '../src/lib/studio-image-settings';
+import { studioImageSources, studioImageModels, type StudioImageSource } from '../src/lib/studio-image-settings';
 import { studioVideoModels, type StudioVideoSource } from '../src/lib/studio-video';
 import { loadStudioProviderKey, rememberStudioProviderKey } from '../src/lib/studio-providers';
 import { readIconApiKeys } from '../src/lib/project-icon';
@@ -15,7 +15,7 @@ afterEach(async () => {
 });
 const lockedStore = () => new Response('Could not access the system credential store.', { status: 503 });
 function imageSource(id: string, connected = false): StudioImageSource {
-  return { ...studioImageSources.find((source) => source.id === id)!, connected };
+  return { ...(studioImageSources.find((source) => source.id === id) || { id, name: id, models: studioImageModels.filter(model => model.sourceId === id) }), connected };
 }
 function iconSource(id: string): ProjectIconSource {
   return { id, label: id, model: '', available: false, authType: id.endsWith('-subscription') ? 'subscription' : 'api-key' };

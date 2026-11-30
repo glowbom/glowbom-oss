@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/json"
 	"fmt"
@@ -15,6 +14,10 @@ import (
 
 // Keep the V1 SDK at the application boundary. V2 has native routes and events.
 var openCodeProtocols sync.Map
+
+// Runtime setup uses TryLock so it never waits behind a stream that needs a
+// cancellation request. New mutations wait only while an idle runtime switches.
+var openCodeRuntimeRequests sync.RWMutex
 
 func openCodeProtocol(serverURL string) string {
 	value, _ := openCodeProtocols.Load(strings.TrimRight(serverURL, "/"))
@@ -38,7 +41,17 @@ func openCodeHTTPClient(timeoutClient *http.Client) *http.Client {
 
 type openCodeTransport struct{ base http.RoundTripper }
 
-func (t *openCodeTransport) RoundTrip(original *http.Request) (*http.Response, error) {
+func (t *openCodeTransport) RoundTrip(original *http.Request) (response *http.Response, err error) {
+	if original.Method != http.MethodGet && original.Method != http.MethodHead {
+		openCodeRuntimeRequests.RLock()
+		defer func() {
+			if err != nil || response == nil || response.Body == nil {
+				openCodeRuntimeRequests.RUnlock()
+				return
+			}
+			response.Body = &openCodeRuntimeResponseBody{ReadCloser: response.Body}
+		}()
+	}
 	server := original.URL.Scheme + "://" + original.URL.Host
 	if openCodeProtocol(server) != "v2" {
 		return t.base.RoundTrip(original)
@@ -162,6 +175,17 @@ func (t *openCodeTransport) RoundTrip(original *http.Request) (*http.Response, e
 		data = messages
 	}
 	return adapterJSON(original, data, resp.StatusCode), nil
+}
+
+type openCodeRuntimeResponseBody struct {
+	io.ReadCloser
+	once sync.Once
+}
+
+func (body *openCodeRuntimeResponseBody) Close() error {
+	err := body.ReadCloser.Close()
+	body.once.Do(openCodeRuntimeRequests.RUnlock)
+	return err
 }
 
 // Only manage Glowbom's own credential. Existing OpenCode logins are preserved.
@@ -535,8 +559,7 @@ func translateOpenCodeEvents(source io.ReadCloser) io.ReadCloser {
 	reader, writer := io.Pipe()
 	go func() {
 		defer source.Close()
-		scanner := bufio.NewScanner(source)
-		scanner.Buffer(make([]byte, 4096), 2<<20)
+		scanner := newOpenCodeEventLines(source)
 		state := openCodeEventState{parts: map[string]map[string]any{}}
 		var lines []string
 		flush := func() error {
@@ -621,7 +644,8 @@ func (s *openCodeEventState) translate(encoded []byte) []map[string]any {
 		return emit("message.updated", map[string]any{"info": map[string]any{"id": mid, "sessionID": sid, "role": "assistant", "cost": d["cost"], "tokens": d["tokens"], "time": map[string]any{"created": d["started"]}}})
 	case "session.text.started", "session.text.delta", "session.text.ended", "session.reasoning.started", "session.reasoning.delta", "session.reasoning.ended":
 		kind := strings.Split(event.Type, ".")[1]
-		key := fmt.Sprintf("%v:%v:%v", sid, mid, d["ordinal"])
+		// OpenCode numbers text and reasoning parts independently.
+		key := fmt.Sprintf("%v:%v:%s:%v", sid, mid, kind, d["ordinal"])
 		part := s.parts[key]
 		if part == nil {
 			part = map[string]any{"id": key, "sessionID": sid, "messageID": mid, "type": kind, "text": ""}

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"log"
 	"math"
 	"mime"
@@ -74,6 +75,7 @@ var openCodeServerPrepMu sync.Mutex
 var desktopOpenCodeProcess struct {
 	sync.Mutex
 	process *os.Process
+	runtime opencodecompat.Runtime
 }
 
 type openCodeOpenAIAuthState struct {
@@ -134,6 +136,11 @@ var openCodeNoisyServerPaths = []string{
 }
 
 func shouldSuppressOpenCodeServerLogLine(line string) bool {
+	// OpenCode 2 prints its local server password during startup, even when
+	// authentication was configured by the launcher. Never retain that secret.
+	if strings.Contains(strings.ToLower(line), "server password") {
+		return true
+	}
 	trimmed := strings.TrimSpace(line)
 	if trimmed == "" {
 		return true
@@ -169,6 +176,7 @@ func shouldSuppressOpenCodeServerStderrInfoLine(line string) bool {
 
 // GlowbomProject represents a Glowbom project workspace
 type GlowbomProject struct {
+	Kind        string            `json:"kind,omitempty"`
 	Name        string            `json:"name"`
 	Version     string            `json:"version"`
 	Description string            `json:"description,omitempty"`
@@ -1141,6 +1149,11 @@ func startOpenCodeServer(openAIKey, anthropicKey, geminiKey, fireworksKey, openR
 	if runtime.Protocol == "v2" {
 		// V2 renamed its server password variable; keep the same local secret.
 		env = setEnvValue(env, "OPENCODE_PASSWORD", openCodeServerPassword())
+		if os.Getenv("GLOWBOM_DESKTOP") == "1" && strings.TrimSpace(os.Getenv("OPENCODE_CLAUDE_PATH")) == "" {
+			if claude, err := claudeCodeExecutable(); err == nil {
+				env = setEnvValue(env, "OPENCODE_CLAUDE_PATH", claude)
+			}
+		}
 	}
 
 	// Start server in background with manageable logging by default.
@@ -1167,6 +1180,7 @@ func startOpenCodeServer(openAIKey, anthropicKey, geminiKey, fireworksKey, openR
 	if ownsOpenCodeLifecycle() {
 		desktopOpenCodeProcess.Lock()
 		desktopOpenCodeProcess.process = cmd.Process
+		desktopOpenCodeProcess.runtime = runtime
 		desktopOpenCodeProcess.Unlock()
 	}
 	setOpenCodeOpenAIAuthState(openAIAuthMode, openAIKey)
@@ -3042,8 +3056,11 @@ func openCodeGetProjectHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check what exists
-	var existingTargets []string
+	writeJSON(w, projectOpenResponse(path, project))
+}
+
+func projectOpenResponse(path string, project *GlowbomProject) map[string]any {
+	existingTargets := []string{}
 	for targetID, targetInfo := range project.Targets {
 		targetDir := GetTargetDir(path, targetID)
 		if targetInfo.OutputDir != "" {
@@ -3054,12 +3071,13 @@ func openCodeGetProjectHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	return map[string]any{
 		"success":         true,
+		"path":            path,
 		"project":         project,
-		"paths":           paths,
+		"paths":           GetProjectPaths(path),
 		"existingTargets": existingTargets,
-	})
+	}
 }
 
 var projectRenameMu sync.Mutex
@@ -4233,7 +4251,7 @@ func openCodeAvailableModelsHandler(w http.ResponseWriter, r *http.Request) {
 			return models[i].DisplayName < models[j].DisplayName
 		})
 
-		displayName := strings.TrimSpace(provider.Name)
+		displayName := openCodeProviderDisplayName(provider.ID, strings.TrimSpace(provider.Name))
 		if displayName == "" {
 			displayName = provider.ID
 		}
@@ -4329,6 +4347,7 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r = r.WithContext(captureModelSelection(r.Context()))
 
 	var req OpenCodeAgentRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -4399,15 +4418,17 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Verify project exists
-	paths := GetProjectPaths(req.ProjectPath)
-	if _, err := os.Stat(paths.Manifest); os.IsNotExist(err) {
-		log.Printf("[OPENCODE] Error: Not a Glowbom project at %s", req.ProjectPath)
-		http.Error(w, "Not a Glowbom project (missing glowbom.json)", http.StatusBadRequest)
+	project, err := readProjectDescriptor(req.ProjectPath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-
+	existingFolder := project.Kind == existingFolderProjectKind
+	runID := randomUUIDString()
 	instructionDirectory := managedInstructionsDirectory(r.Context())
+	if existingFolder && instructionDirectory == "current_instructions" {
+		instructionDirectory = filepath.Join(".glowbom", "runs", runID, "instructions")
+	}
 	originalBookRequest := strings.TrimSpace(req.Instructions)
 	preparedInstructions, err := prepareStackBuildInstructions(req.ProjectPath, req.Instructions, req.BuildTargets)
 	if err != nil {
@@ -4447,7 +4468,7 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 	shouldPersistCurrentInstructionsHistory := req.PersistCurrentInstructionsToHistory && shouldPrepareCurrentInstructions
 	historyStatus := "failed"
 	historySummary := ""
-	historyMetadata := agentHistoryMetadata{RunID: randomUUIDString(), RequestedModel: strings.TrimSpace(req.Model), Contributor: "OpenCode", Request: originalBookRequest, InstructionsDirectory: instructionDirectory}
+	historyMetadata := agentHistoryMetadata{RunID: runID, RequestedModel: strings.TrimSpace(req.Model), Contributor: "OpenCode", Request: originalBookRequest, InstructionsDirectory: instructionDirectory, HistoryDirectory: buildHistoryDirectory(project.Kind)}
 	w.Header().Set("X-Glowbom-Run-ID", historyMetadata.RunID)
 	w.Header().Set("Access-Control-Expose-Headers", "X-Glowbom-Run-ID")
 	if req.AgentDriver == "cursor" {
@@ -4638,9 +4659,12 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	previousImageReferences, previousImageErr := captureExistingPrototypeImageReferences(req.ProjectPath)
-	if previousImageErr != nil {
-		log.Printf("[OPENCODE] Previous image references could not be captured safely")
+	var previousImageReferences *prototypeImageReferenceSnapshot
+	if !existingFolder {
+		previousImageReferences, err = captureExistingPrototypeImageReferences(req.ProjectPath)
+		if err != nil {
+			log.Printf("[OPENCODE] Previous image references could not be captured safely")
+		}
 	}
 
 	// Capture a pre-run snapshot so we can recover changed files when stream file events are missing.
@@ -4758,13 +4782,13 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 		for _, file := range changedFiles {
 			sendSSEData(w, flusher, map[string]interface{}{"output": fmt.Sprintf("📄 Modified: %s", file)})
 		}
-	} else {
+	} else if !existingFolder {
 		log.Printf("[OPENCODE] Warning: No files were modified")
 		sendSSEData(w, flusher, map[string]interface{}{"output": "⚠️  No direct file updates detected in primary pass; running post-pass reconciliation checks..."})
 	}
 
-	prototypeChanged := detectPrototypeChanged(changedFiles)
-	shouldRunMediaPostPass := prototypeChanged || prototypeContainsMediaPlaceholders(req.ProjectPath)
+	prototypeChanged := !existingFolder && detectPrototypeChanged(changedFiles)
+	shouldRunMediaPostPass := !existingFolder && (prototypeChanged || prototypeContainsMediaPlaceholders(req.ProjectPath))
 	mediaPostPassSummary := map[string]interface{}{
 		"generated": 0,
 		"reused":    0,
@@ -4962,18 +4986,14 @@ func openCodeRefineHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Check for implementation report and display it
-	reportPath := filepath.Join(req.ProjectPath, "IMPLEMENTATION_REPORT.md")
-	if reportContent, err := os.ReadFile(reportPath); err == nil {
-		log.Printf("[OPENCODE] Found implementation report at %s", reportPath)
-		sendSSEData(w, flusher, map[string]interface{}{
-			"output": "📋 Implementation Report:",
-		})
-		// Send report content as separate lines for better readability
-		lines := strings.Split(string(reportContent), "\n")
-		for _, line := range lines {
-			if line != "" {
-				sendSSEData(w, flusher, map[string]interface{}{"output": line})
+	if !existingFolder {
+		reportPath := filepath.Join(req.ProjectPath, "IMPLEMENTATION_REPORT.md")
+		if reportContent, err := os.ReadFile(reportPath); err == nil {
+			sendSSEData(w, flusher, map[string]interface{}{"output": "📋 Implementation Report:"})
+			for _, line := range strings.Split(string(reportContent), "\n") {
+				if line != "" {
+					sendSSEData(w, flusher, map[string]interface{}{"output": line})
+				}
 			}
 		}
 	}
@@ -5367,12 +5387,12 @@ func resetInstructionsDirectory(projectPath, directory string) error {
 			if err := root.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 				return err
 			}
+			info, err := root.Lstat(dir)
+			if err != nil || !info.IsDir() {
+				return fmt.Errorf("build staging requires a project directory at %s", dir)
+			}
 		}
-		file, err := root.Open(directory)
-		if err != nil {
-			return err
-		}
-		return file.Close()
+		return nil
 	}
 	currentInstructionsDir := filepath.Join(projectPath, directory)
 	if err := os.RemoveAll(currentInstructionsDir); err != nil {
@@ -5404,15 +5424,19 @@ func stageInstructionAttachmentsIn(projectPath string, requestedPaths []string, 
 		return nil, fmt.Errorf("too many instruction attachments (max %d files)", maxInstructionAttachmentCount)
 	}
 
-	currentInstructionsDir := filepath.Join(projectPath, directory)
-	if err := os.MkdirAll(currentInstructionsDir, 0755); err != nil {
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(directory, 0755); err != nil {
 		return nil, fmt.Errorf("failed to create current_instructions folder: %w", err)
 	}
 
 	seenSourcePaths := map[string]struct{}{}
 	// Reserve the request file before staging uploads with the same name.
-	usedNames := map[string]struct{}{"instructions.txt": {}}
-	if existingEntries, err := os.ReadDir(currentInstructionsDir); err == nil {
+	usedNames := map[string]struct{}{"instructions.txt": {}, "entry.json": {}}
+	if existingEntries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directory)); err == nil {
 		for _, entry := range existingEntries {
 			usedNames[strings.ToLower(entry.Name())] = struct{}{}
 		}
@@ -5468,15 +5492,20 @@ func stageInstructionAttachmentsIn(projectPath string, requestedPaths []string, 
 			baseName = fmt.Sprintf("attachment-%d", len(attachments)+1)
 		}
 		targetName := uniqueAttachmentFilename(baseName, usedNames)
-		targetPath := filepath.Join(currentInstructionsDir, targetName)
-
-		if err := copyLocalAttachmentFile(source.path, targetPath); err != nil {
-			return nil, fmt.Errorf("failed copying attachment %q: %w", source.path, err)
+		targetPath := filepath.Join(directory, targetName)
+		file, err := os.Open(source.path)
+		if err != nil {
+			return nil, err
+		}
+		_, copyErr := copyNewBuildFile(root, targetPath, file)
+		file.Close()
+		if copyErr != nil {
+			return nil, fmt.Errorf("failed copying attachment %q: %w", source.path, copyErr)
 		}
 
 		attachments = append(attachments, stagedInstructionAttachment{
-			AbsolutePath: targetPath,
-			RelativePath: filepath.ToSlash(filepath.Join(directory, targetName)),
+			AbsolutePath: filepath.Join(projectPath, targetPath),
+			RelativePath: filepath.ToSlash(targetPath),
 			SizeBytes:    source.size,
 		})
 	}
@@ -5498,17 +5527,25 @@ func stageInstructionTextFileIn(projectPath, instructions, directory string) (st
 		return "", nil
 	}
 
-	currentInstructionsDir := filepath.Join(projectPath, directory)
-	if err := os.MkdirAll(currentInstructionsDir, 0755); err != nil {
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := root.MkdirAll(directory, 0755); err != nil {
 		return "", fmt.Errorf("failed to create current_instructions folder: %w", err)
 	}
-
-	textPath := filepath.Join(currentInstructionsDir, "instructions.txt")
-	if err := os.WriteFile(textPath, []byte(trimmed+"\n"), 0644); err != nil {
+	textPath := filepath.Join(directory, "instructions.txt")
+	if directory == "current_instructions" {
+		err = root.WriteFile(textPath, []byte(trimmed+"\n"), 0644)
+	} else {
+		_, err = copyNewBuildFile(root, textPath, strings.NewReader(trimmed+"\n"))
+	}
+	if err != nil {
 		return "", fmt.Errorf("failed writing instructions.txt: %w", err)
 	}
 
-	return filepath.ToSlash(filepath.Join(directory, "instructions.txt")), nil
+	return filepath.ToSlash(textPath), nil
 }
 
 func mergeInstructionAttachmentContext(
@@ -5590,24 +5627,14 @@ func uniqueAttachmentFilename(baseName string, used map[string]struct{}) string 
 	}
 }
 
-func copyLocalAttachmentFile(sourcePath, targetPath string) error {
-	source, err := os.Open(sourcePath)
+func copyNewBuildFile(root *os.Root, targetPath string, source io.Reader) (int64, error) {
+	target, err := root.OpenFile(targetPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	defer source.Close()
-
-	target, err := os.Create(targetPath)
-	if err != nil {
-		return err
-	}
-
-	_, copyErr := io.Copy(target, source)
+	size, copyErr := io.Copy(target, source)
 	closeErr := target.Close()
-	if copyErr != nil {
-		return copyErr
-	}
-	return closeErr
+	return size, errors.Join(copyErr, closeErr)
 }
 
 func humanReadableBytes(size int64) string {
@@ -5659,6 +5686,7 @@ type agentHistoryEntryRecord struct {
 
 type agentHistoryMetadata struct {
 	InstructionsDirectory string
+	HistoryDirectory      string
 	Model                 string
 	RequestedModel        string
 	Provider              string
@@ -5676,11 +5704,19 @@ func persistCurrentInstructionsHistory(
 	metadata ...agentHistoryMetadata,
 ) error {
 	directory := "current_instructions"
+	historyDirectory := "history"
 	if len(metadata) > 0 && metadata[0].InstructionsDirectory != "" {
 		directory = metadata[0].InstructionsDirectory
 	}
-	currentInstructionsDir := filepath.Join(projectPath, directory)
-	entries, err := os.ReadDir(currentInstructionsDir)
+	if len(metadata) > 0 && metadata[0].HistoryDirectory != "" {
+		historyDirectory = metadata[0].HistoryDirectory
+	}
+	root, err := os.OpenRoot(projectPath)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(directory))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil
@@ -5707,8 +5743,7 @@ func persistCurrentInstructionsHistory(
 		return regularFiles[i].Name() < regularFiles[j].Name()
 	})
 
-	historyRoot := filepath.Join(projectPath, "history")
-	if err := os.MkdirAll(historyRoot, 0755); err != nil {
+	if err := bookMkdir(root, historyDirectory); err != nil {
 		return fmt.Errorf("failed creating history folder: %w", err)
 	}
 
@@ -5716,24 +5751,24 @@ func persistCurrentInstructionsHistory(
 	entryID := randomUUIDString()
 	shortID := strings.Split(entryID, "-")[0]
 	folderName := fmt.Sprintf("%s_%s", now.Format("2006-01-02_150405"), shortID)
-	entryDir := filepath.Join(historyRoot, folderName)
-	if err := os.MkdirAll(entryDir, 0755); err != nil {
+	entryDir := filepath.Join(historyDirectory, folderName)
+	if err := root.Mkdir(entryDir, 0755); err != nil {
 		return fmt.Errorf("failed creating history entry folder: %w", err)
 	}
 
 	attachments := make([]agentHistoryAttachmentRecord, 0, len(regularFiles))
 	for _, entry := range regularFiles {
 		name := entry.Name()
-		sourcePath := filepath.Join(currentInstructionsDir, name)
+		sourcePath := filepath.Join(directory, name)
 		targetPath := filepath.Join(entryDir, name)
-		if err := copyLocalAttachmentFile(sourcePath, targetPath); err != nil {
-			return fmt.Errorf("failed copying %s to history: %w", name, err)
+		file, err := root.Open(sourcePath)
+		if err != nil {
+			return err
 		}
-
-		info, err := os.Stat(sourcePath)
-		sizeBytes := int64(0)
-		if err == nil {
-			sizeBytes = info.Size()
+		sizeBytes, copyErr := copyNewBuildFile(root, targetPath, file)
+		file.Close()
+		if copyErr != nil {
+			return fmt.Errorf("failed copying %s to history: %w", name, copyErr)
 		}
 		mimeType := inferMimeTypeForFilename(name)
 
@@ -5771,11 +5806,11 @@ func persistCurrentInstructionsHistory(
 	}
 
 	entryPath := filepath.Join(entryDir, "entry.json")
-	if err := os.WriteFile(entryPath, entryData, 0644); err != nil {
+	if err := bookWriteNew(root, entryPath, entryData); err != nil {
 		return fmt.Errorf("failed writing history entry: %w", err)
 	}
 
-	log.Printf("[OPENCODE] Archived current instructions to history/%s", folderName)
+	log.Printf("[OPENCODE] Archived current instructions to %s", entryDir)
 	return nil
 }
 
@@ -5869,6 +5904,10 @@ func randomUUIDString() string {
 
 // buildRefinePrompt creates the prompt for code refinement
 func buildRefinePrompt(projectRoot, instructions string) string {
+	project, err := readProjectDescriptor(projectRoot)
+	if err == nil && project.Kind == existingFolderProjectKind {
+		return fmt.Sprintf("Work in the selected project at %s. Read applicable AGENTS.md or Agent.md files and follow the project's own conventions. Inspect the files relevant to the request, preserve unrelated work, and verify the change using this project's tools. Report what you changed and checked.\n\nUser request:\n%s", projectRoot, instructions)
+	}
 	basePrompt := fmt.Sprintf(`You are working in a Glowbom project at: %s
 
 Your task is to make this project production-ready and improve code quality. Report your actions clearly.
@@ -5913,8 +5952,7 @@ IMPORTANT:
 7. Report progress after each major step (e.g., "Analyzed ios/ code", "Fixed error handling", "Build successful")`, projectRoot)
 
 	// Inject project metadata so the agent knows the app identity
-	manifestPath := filepath.Join(projectRoot, "glowbom.json")
-	if project, err := LoadProject(manifestPath); err == nil {
+	if err == nil {
 		var metaParts []string
 		if project.DisplayName != "" {
 			metaParts = append(metaParts, fmt.Sprintf("- Display Name: %s", project.DisplayName))
@@ -6365,6 +6403,9 @@ func looksLikeDriverPromptEcho(content string) bool {
 	}
 	// Guardrail: when a user message.update is surfaced without role metadata,
 	// avoid replaying the entire backend prompt template into the UI stream.
+	if strings.HasPrefix(lower, "work in the selected project at ") && strings.Contains(lower, "read applicable agents.md or agent.md files") {
+		return true
+	}
 	return strings.Contains(lower, "you are working in a glowbom project at:") &&
 		strings.Contains(lower, "your task is to make this project production-ready") &&
 		strings.Contains(lower, "project structure")
@@ -8190,6 +8231,7 @@ func normalizeChangedFilePath(projectDir, filePath string) string {
 func isBuildRunContextPath(path string) bool {
 	clean := filepath.ToSlash(filepath.Clean(path))
 	return clean == ".glowbom/chat.json" || clean == ".glowbom/build-corrections" || strings.HasPrefix(clean, ".glowbom/build-corrections/") ||
+		clean == ".glowbom/history" || strings.HasPrefix(clean, ".glowbom/history/") ||
 		clean == ".glowbom/runs" || strings.HasPrefix(clean, ".glowbom/runs/") ||
 		clean == ".glowbom/attachments" || strings.HasPrefix(clean, ".glowbom/attachments/")
 }
@@ -8201,8 +8243,10 @@ type projectFileSnapshotEntry struct {
 
 func captureProjectFileSnapshot(projectDir string) (map[string]projectFileSnapshotEntry, error) {
 	snapshot := make(map[string]projectFileSnapshotEntry)
+	descriptor, err := readProjectDescriptor(projectDir)
+	existingFolder := err == nil && descriptor.Kind == existingFolderProjectKind
 
-	err := filepath.Walk(projectDir, func(path string, info os.FileInfo, walkErr error) error {
+	err = filepath.Walk(projectDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
@@ -8211,7 +8255,7 @@ func captureProjectFileSnapshot(projectDir string) (map[string]projectFileSnapsh
 			if rel, err := filepath.Rel(projectDir, path); err == nil && isBuildRunContextPath(rel) {
 				return filepath.SkipDir
 			}
-			if shouldSkipSnapshotDirectory(info.Name()) {
+			if shouldSkipSnapshotDirectory(info.Name(), existingFolder) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -8267,9 +8311,11 @@ func detectChangedFilesFromSnapshot(projectDir string, before map[string]project
 	return changedFiles, nil
 }
 
-func shouldSkipSnapshotDirectory(name string) bool {
+func shouldSkipSnapshotDirectory(name string, existingFolder bool) bool {
 	switch name {
-	case ".git", "history", "current_instructions", "node_modules", ".gradle", ".next", "build", "dist", ".idea", ".vscode":
+	case "history", "current_instructions":
+		return !existingFolder
+	case ".git", "node_modules", ".gradle", ".next", "build", "dist", ".idea", ".vscode":
 		return true
 	default:
 		return false

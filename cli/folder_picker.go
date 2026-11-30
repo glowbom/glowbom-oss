@@ -62,9 +62,9 @@ func reportLinuxFolderPicker(out io.Writer, lookPath func(string) (string, error
 		fmt.Fprintf(out, "  [ok]    Linux folder picker (%s)\n", path)
 		return true
 	}
-	fmt.Fprintln(out, "  [MISSING] Linux folder picker for opening and saving projects")
+	fmt.Fprintln(out, "  [optional] Linux folder picker for opening and saving projects")
 	fmt.Fprintf(out, "            %s\n", linuxPickerInstallHint(lookPath))
-	fmt.Fprintln(out, "            glowbom start installs Zenity automatically in a desktop session.")
+	fmt.Fprintln(out, "            You can also paste a project folder path in Glowbom.")
 	return false
 }
 
@@ -108,8 +108,14 @@ func ensureLinuxFolderPicker(ctx context.Context, desktop, root, terminal bool, 
 	return nil
 }
 
-func prepareFolderPicker(ctx context.Context) error {
+func prepareFolderPicker(ctx context.Context, install bool) error {
 	if runtime.GOOS != "linux" {
+		return nil
+	}
+	if !install {
+		if linuxFolderPicker(exec.LookPath) == "" {
+			fmt.Println("Paste a project folder path in Glowbom. To add a folder chooser, run glowbom start --install-folder-picker.")
+		}
 		return nil
 	}
 	desktop := os.Getenv("DISPLAY") != "" || os.Getenv("WAYLAND_DISPLAY") != ""

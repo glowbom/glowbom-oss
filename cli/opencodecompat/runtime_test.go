@@ -23,7 +23,11 @@ func fixtureBinary(t *testing.T, dir, version, help string) string {
 	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	return path
+	canonical, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return canonical
 }
 
 func TestDetectAndServeArgs(t *testing.T) {

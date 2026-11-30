@@ -23,8 +23,8 @@ func isolateGrokMediaCredentials(t *testing.T, credentials ...string) {
 	t.Cleanup(func() { xAIMediaAuthFileCandidates = original })
 }
 
-func TestGrokSubscriptionMediaEnabledByDefaultWithExplicitOptOut(t *testing.T) {
-	for _, value := range []string{"", "0", " 0 ", "1"} {
+func TestGrokSubscriptionMediaDisabledByDefaultWithExplicitOptIn(t *testing.T) {
+	for _, value := range []string{"", "0", " 0 ", "1", " 1 ", "true", "typo"} {
 		t.Run("flag="+value, func(t *testing.T) {
 			t.Setenv(grokSubscriptionMediaFlag, value)
 			if value == "" {
@@ -32,15 +32,15 @@ func TestGrokSubscriptionMediaEnabledByDefaultWithExplicitOptOut(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := grokSubscriptionMediaEnabled(); got != (strings.TrimSpace(value) != "0") {
+			if got := grokSubscriptionMediaEnabled(); got != (strings.TrimSpace(value) == "1") {
 				t.Fatalf("flag %q enabled=%t", value, got)
 			}
 		})
 	}
 }
 
-func TestGrokSubscriptionMediaDefaultRequiresConnectedOpenCodeAccount(t *testing.T) {
-	t.Setenv(grokSubscriptionMediaFlag, "")
+func TestGrokSubscriptionMediaOptInRequiresConnectedOpenCodeAccount(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	isolateGrokMediaCredentials(t)
 	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
 		t.Fatal("unconnected subscription contacted a provider")
@@ -48,7 +48,7 @@ func TestGrokSubscriptionMediaDefaultRequiresConnectedOpenCodeAccount(t *testing
 	})
 	for _, source := range studioImageCapabilities(context.Background()).Sources {
 		if source.ID == "xai-subscription" && source.Connected {
-			t.Fatal("default-enabled source claimed a connected account")
+			t.Fatal("explicitly enabled source claimed a connected account")
 		}
 	}
 	if _, _, err := resolveProjectIconSource(projectIconRequest{SourceID: "xai-subscription", APIKey: "must-not-fallback"}); err == nil || !strings.Contains(err.Error(), "OpenCode") {
@@ -65,20 +65,20 @@ func TestGrokSubscriptionMediaDefaultRequiresConnectedOpenCodeAccount(t *testing
 	}
 }
 
-func TestGrokSubscriptionMediaDefaultGeneratesWithConnectedAccount(t *testing.T) {
-	t.Setenv(grokSubscriptionMediaFlag, "")
+func TestGrokSubscriptionMediaOptInGeneratesWithConnectedAccount(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	isolateGrokMediaCredentials(t, grokMediaTestSubscription)
 	data := projectIconTestImage(t, "png")
 	calls := 0
 	mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {
 		calls++
 		if r.URL.Host != "api.x.ai" || r.Header.Get("Authorization") != "Bearer fixture-grok-access" {
-			t.Fatal("default-enabled image used the wrong source or credential")
+			t.Fatal("explicitly enabled image used the wrong source or credential")
 		}
 		return iconProviderResponse(data), nil
 	})
 	if _, _, err := generateStudioSelectedImage(context.Background(), "xai-subscription", "must-not-fallback", "An orb", "", "1:1"); err != nil || calls != 1 {
-		t.Fatalf("default subscription image: %v calls=%d", err, calls)
+		t.Fatalf("opted-in subscription image: %v calls=%d", err, calls)
 	}
 }
 
@@ -164,8 +164,8 @@ func TestGrokSubscriptionMediaDisabledDoesNotDecodeOAuthTokens(t *testing.T) {
 
 func TestGrokSubscriptionMediaCatalogAndStatusFollowFlag(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		t.Run(map[bool]string{false: "disabled", true: "default"}[enabled], func(t *testing.T) {
-			t.Setenv(grokSubscriptionMediaFlag, map[bool]string{false: "0", true: ""}[enabled])
+		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
+			t.Setenv(grokSubscriptionMediaFlag, map[bool]string{false: "", true: "1"}[enabled])
 			isolateGrokMediaCredentials(t, grokMediaTestSubscription)
 			w := httptest.NewRecorder()
 			openCodeIconSourcesHandler(w, httptest.NewRequest(http.MethodGet, "/opencode/project/icon/sources", nil))
@@ -253,10 +253,10 @@ func TestGrokSubscriptionMediaDisabledStillAllowsAPIKeys(t *testing.T) {
 	}
 }
 
-func TestGrokSubscriptionMediaDefaultPreservesStoredCredentialPreference(t *testing.T) {
+func TestGrokSubscriptionMediaOptInPreservesStoredCredentialPreference(t *testing.T) {
 	for _, enabled := range []bool{false, true} {
-		t.Run(map[bool]string{false: "disabled", true: "default"}[enabled], func(t *testing.T) {
-			t.Setenv(grokSubscriptionMediaFlag, map[bool]string{false: "0", true: ""}[enabled])
+		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
+			t.Setenv(grokSubscriptionMediaFlag, map[bool]string{false: "", true: "1"}[enabled])
 			isolateGrokMediaCredentials(t, grokMediaTestSubscription)
 			t.Setenv("XAI_API_KEY", "fixture-environment-key")
 			credential, err := resolveXAICredential(false)
@@ -295,5 +295,21 @@ func TestGrokSubscriptionMediaDisabledKeepsSavedAssets(t *testing.T) {
 	studioVideoContentHandler(w, httptest.NewRequest(http.MethodGet, "/studio/videos/content?id="+video.ID, nil))
 	if w.Code != http.StatusOK || w.Body.Len() == 0 {
 		t.Fatal("saved video unavailable")
+	}
+}
+
+func TestGrokSubscriptionMediaDisabledLegacyImageDoesNotSpendAPIKey(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "")
+	isolateStudioProgress(t)
+	isolateGrokMediaCredentials(t, grokMediaTestSubscription)
+	t.Setenv("XAI_API_KEY", "must-not-spend-api-credits")
+	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("legacy subscription image fell back to API billing")
+		return nil, nil
+	})
+	w := httptest.NewRecorder()
+	studioImageGenerateHandler(w, studioProgressRequest(http.MethodPost, "/studio/images/generate", `{"generationId":"fixture-disabled-image","prompt":"An orb"}`))
+	if w.Code != http.StatusPreconditionFailed || w.Header().Get(studioGenerationNotSubmittedHeader) != "true" {
+		t.Fatalf("disabled image was not rejected before submission: %d %s", w.Code, w.Body.String())
 	}
 }

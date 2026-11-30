@@ -6,7 +6,13 @@ func isBuildOnlyCLIModel(model string) bool {
 	return strings.HasPrefix(model, "cursor/") || strings.HasPrefix(model, "claude-code/") || strings.HasPrefix(model, "acp/")
 }
 
+// An explicit choice to let OpenCode use its own configured default on this project.
+const companionOpenCodeDefaultModel = "__opencode_default__"
+
 func companionBuildDriver(model string) (string, string) {
+	if model == companionOpenCodeDefaultModel {
+		return "opencode", ""
+	}
 	if strings.HasPrefix(model, "acp/") {
 		return "acp", model
 	}

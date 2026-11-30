@@ -2,13 +2,21 @@ import { AppearancePicker, type AppearanceProps } from './components/AppearanceP
 import { MediaApprovalEditor } from './components/MediaApprovalEditor';
 import { BuildPermissionControl } from './components/BuildPermissionControl';
 import { useBuildPermissionChoice } from './hooks/useBuildPermissionChoice';
-import { agentPermissionResponses, permissionResponseLabels, allBuildPermissionScope } from './lib/agent-permissions';
+import { BuildPermissionPrompt } from './components/BuildPermissionPrompt';
+import { allBuildPermissionScope } from './lib/agent-permissions';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StackOpenMenu } from './components/StackOpenMenu';
 import { withServerAuthHeaders } from './lib/server-auth';
 import { prepareBuildCompletionSound } from './lib/build-completion-sound';
 import { ProjectPreview } from './components/ProjectPreview';
-import { previewRequest, type PreviewTarget } from './lib/preview';
+import { ProjectImportDialog } from './components/ProjectImportDialog';
+import { findProjectArchive, isZipFile, type ProjectArchive } from './lib/project-import';
+import { ProjectBuildHistory } from './components/ProjectBuildHistory';
+import { useProjectBuilds } from './hooks/useProjectBuilds';
+import { currentProjectJob, projectLocalRun } from './lib/project-build-history';
+import { buildStatusView } from './lib/build-status';
+import { companionJobIsTerminal } from './lib/refine-run-connection';
+import { previewRequest, projectPreviewPath, type PreviewTarget } from './lib/preview';
 import {
   MODEL_PROVIDERS,
   decodeModelOptionValue,
@@ -22,20 +30,24 @@ import { ApiError, openCodeApi, toErrorMessage } from './lib/api';
 import { imageSettingsChangedEvent, imageSourceAccessLabel, imageSourceName, notifyImageSettingsChanged, readIconApiKeys, rememberImageSessionKey } from './lib/project-icon';
 import { buildImageSettings, canonicalImageSource, readPrototypeImageSource, rememberPrototypeImageSource, type PrototypeImageSource } from './lib/prototype-images';
 import { PrototypeImageSettings } from './components/PrototypeImageSettings';
-import { canonicalProjectPath, isChatOnlyModel, chatJSON, type ChatModel } from './lib/chat';
+import { canonicalProjectPath, openedProjectPath, isChatOnlyModel, chatJSON, type ChatModel } from './lib/chat';
 import { GlowbomLiveSettings } from './components/GlowbomLiveSettings';
+import { PhoneConnectionDialog } from './components/PhoneConnectionDialog';
 import { CodexSettings } from './components/CodexSettings';
 import { ACPSettings } from './components/ACPSettings';
 import { CodexReasoningPicker } from './components/CodexReasoningPicker';
 import { selectedCodexReasoningEffort } from './lib/codex-reasoning';
-import { agentModels, agentRequestModel, type BuildAgent } from './lib/agent-model-selection';
+import { BuildModelPicker } from './components/BuildModelPicker';
+import { useProjectBuildModel } from './hooks/useProjectBuildModel';
+import { agentModels, agentRequestModel, buildPickerGroups, modelBuildAgent, phoneBuildModel, recordedBuildModel, type BuildAgent } from './lib/agent-model-selection';
+import { modelAttributionLabel, modelProviderName } from './lib/model-display';
 import {
   OPENCODE_DEFAULT_MODEL_VALUE,
   OPENCODE_RECOMMENDED_MODEL_VALUE,
   findChatGPTRecommendedModel,
   resolveOpenCodeModelValue,
 } from './lib/opencode-model-recommendation';
-import { type RefineRun } from './hooks/useRefineRun';
+import { useRefineRun, type RefineRun } from './hooks/useRefineRun';
 import { readVoiceSettings } from './lib/speech';
 import { useProjectChoices } from './hooks/useProjectChoices';
 import type {
@@ -281,6 +293,7 @@ interface ProjectHistoryEntry {
 interface HistoryViewEntry extends Omit<OpenCodeProjectHistoryEntry, 'attachments'> {
   attachments: OpenCodeProjectHistoryAttachment[];
   optimistic?: boolean;
+  buildTargets?: string[];
 }
 
 function IDEQuickActionIcon({ ide }: { ide: OpenCodeIDE }) {
@@ -494,7 +507,9 @@ function inferHistoryAttachmentMediaType(mimeType?: string, fileName?: string): 
 function normalizeHistoryEntries(entries: OpenCodeProjectHistoryEntry[]): HistoryViewEntry[] {
   return entries.map((entry) => ({
     ...entry,
-    attachments: (entry.attachments || []).map((attachment) => ({
+    instructions: entry.request ?? entry.instructions,
+    // Managed builds stage a separate copy of their prompt as instructions.txt.
+    attachments: (entry.attachments || []).filter(file => !entry.runId || (file.filename || file.name) !== 'instructions.txt').map((attachment) => ({
       ...attachment,
       filename: attachment.filename || attachment.name,
       mediaType: attachment.mediaType || inferHistoryAttachmentMediaType(attachment.mimeType, attachment.filename || attachment.name),
@@ -542,9 +557,9 @@ function normalizeProjectHistory(raw: unknown): ProjectHistoryEntry[] {
     .slice(0, 10);
 }
 
-function upsertProjectHistory(previous: ProjectHistoryEntry[], entry: ProjectHistoryEntry): ProjectHistoryEntry[] {
-  const path = canonicalProjectPath(entry.path);
-  return normalizeProjectHistory([{ ...entry, path }, ...previous.filter((item) => canonicalProjectPath(item.path) !== path)]);
+function upsertProjectHistory(previous: ProjectHistoryEntry[], entry: ProjectHistoryEntry, requestedPath: string): ProjectHistoryEntry[] {
+  const aliases = new Set([canonicalProjectPath(entry.path), canonicalProjectPath(requestedPath)]);
+  return normalizeProjectHistory([entry, ...previous.filter(item => !aliases.has(canonicalProjectPath(item.path)))]);
 }
 
 function inferProviderFromCustomModel(customModel: string): ProviderID | null {
@@ -589,12 +604,43 @@ function isUnsupportedNativePickerError(error: unknown): boolean {
 
 export default function App({ runs, ...appearance }: AppearanceProps & { runs: Record<BuildAgent, RefineRun> }) {
   const [agentDriver, setAgentDriver] = useState<BuildAgent>('opencode');
-  const refine = runs[agentDriver];
-  const anyRunning = Object.values(runs).some(run => run.isRunning);
+  const [projectEnvelope, setProjectEnvelope] = useState<OpenCodeProjectEnvelope | null>(null);
+  const projectPath = projectEnvelope?.path || '';
+  const projectBuilds = useProjectBuilds(projectPath);
+  const [selectedJobID, setSelectedJobID] = useState('');
+  const observed = useRefineRun();
+  const idlePresentation = useRef(observed).current;
+  const currentJob = currentProjectJob(projectBuilds.jobs, selectedJobID, observed.jobId);
+  const localRun = runs[agentDriver];
+  const visibleLocal = projectLocalRun(projectPath, projectBuilds.jobs, localRun, idlePresentation);
+  const agentBusyInAnotherProject = localRun.isRunning && visibleLocal !== localRun;
+  const localJob = projectBuilds.jobs.find(job => job.id === localRun.jobId);
+  const showObserved = currentJob && currentJob.id !== localRun.jobId && (
+    currentJob.id === selectedJobID || (!visibleLocal.isRunning && (
+      !companionJobIsTerminal(currentJob) || Date.parse(currentJob.startedAt) > (visibleLocal.startedAt || 0)
+    ))
+  );
+  const observe = observed.applyCompanionJob;
+  useEffect(() => {
+    if (showObserved) observe(currentJob, true);
+  }, [currentJob, showObserved, observe]);
+  const applyLocal = localRun.applyCompanionJob;
+  useEffect(() => {
+    if (localJob && localRun.isRunning) applyLocal(localJob);
+  }, [localJob, localRun.isRunning, applyLocal]);
+  const refine = showObserved && observed.jobId === currentJob.id ? observed : visibleLocal;
+  const shownJob = refine === observed ? currentJob : localJob;
+  const staleActivity = !!projectBuilds.error && !!shownJob && (refine === observed || !refine.isConnected);
+  const anyRunning = refine.isRunning || Object.values(runs).some(run => run.isRunning);
   const [showLive, setShowLive] = useState(false);
+  const [showPhone, setShowPhone] = useState(false);
   const [connectedModels, setConnectedModels] = useState<ChatModel[]>([]);
   const [agentModel, setAgentModel] = useState('');
   const [agentModelError, setAgentModelError] = useState('');
+  const [catalogLoading, setCatalogLoading] = useState(true);
+  const [catalogVersion, setCatalogVersion] = useState(0);
+  const [openCodeNotice, setOpenCodeNotice] = useState('');
+  const buildModelGroups = useMemo(() => buildPickerGroups(connectedModels), [connectedModels]);
   const [codexReasoning, setCodexReasoning] = useState('');
   const availableAgentModels = agentModels(connectedModels, agentDriver);
   const selectedAgentModel = availableAgentModels.find(model => model.id === agentModel);
@@ -603,19 +649,20 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     const refresh = () => {
       if (document.hidden || request) return;
       const controller = new AbortController(); request = controller;
-      void chatJSON<{ models: ChatModel[] }>('models', undefined, controller.signal).then(result => {
-        if (!controller.signal.aborted) { setConnectedModels(result.models); setAgentModelError(''); }
+      setCatalogLoading(true);
+      void chatJSON<{ models: ChatModel[]; openCodeNotice?: string }>('models', undefined, controller.signal).then(result => {
+        if (!controller.signal.aborted) { setConnectedModels(result.models); setOpenCodeNotice(result.openCodeNotice || ''); setAgentModelError(''); }
       }).catch(error => {
         if (!controller.signal.aborted) setAgentModelError(toErrorMessage(error, 'Could not load connected agent models.'));
-      }).finally(() => { if (request === controller) request = null; });
+      }).finally(() => { if (!controller.signal.aborted) setCatalogLoading(false); if (request === controller) request = null; });
     };
     refresh();
     window.addEventListener('focus', refresh);
     window.addEventListener('glowbom-acp-changed', refresh);
     return () => { request?.abort(); window.removeEventListener('focus', refresh); window.removeEventListener('glowbom-acp-changed', refresh); };
-  }, [agentDriver]);
+  }, [catalogVersion]);
   useEffect(() => {
-    if (!anyRunning && !availableAgentModels.some(model => model.id === agentModel)) {
+    if (!anyRunning && (agentDriver === 'codex' || agentDriver === 'acp') && (!agentModel || modelBuildAgent(agentModel) !== agentDriver)) {
       setAgentModel(availableAgentModels.find(model => model.isDefault)?.id || availableAgentModels[0]?.id || '');
     }
   }, [connectedModels, agentDriver, agentModel, anyRunning]);
@@ -626,8 +673,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   const [authError, setAuthError] = useState<string | null>(null);
   const [isCheckingSetup, setIsCheckingSetup] = useState(false);
 
-  const [projectPath, setProjectPath] = useState('');
-  const [projectEnvelope, setProjectEnvelope] = useState<OpenCodeProjectEnvelope | null>(null);
+  const [projectPathInput, setProjectPathInput] = useState('');
   const [isPreviewOpen, setIsPreviewOpen] = useState(true);
   const [previewTargets, setPreviewTargets] = useState<{ path: string; targets: PreviewTarget[] }>({ path: '', targets: [] });
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -641,6 +687,9 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   const [instructionPickerWarning, setInstructionPickerWarning] = useState<string | null>(null);
   const [projectHistory, setProjectHistory] = useState<ProjectHistoryEntry[]>([]);
   const [historyEntries, setHistoryEntries] = useState<HistoryViewEntry[]>([]);
+  const historyRequest = useRef(0);
+  const projectLoadRequest = useRef(0);
+  const ideStatusRequest = useRef(0);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
   const [historyInfo, setHistoryInfo] = useState<string | null>(null);
@@ -738,10 +787,17 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
 
   const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const zipPicker = useRef<HTMLInputElement>(null);
+  const projectButton = useRef<HTMLButtonElement>(null);
+  const zipCheck = useRef<AbortController | null>(null);
+  const [checkingZip, setCheckingZip] = useState(false);
+  const [archive, setArchive] = useState<ProjectArchive | null>(null);
   const attachmentBusy = useRef(false);
-  const previousRefineStatusRef = useRef(refine.status);
+  const previousRefineStatusRef = useRef(localRun.status);
 
   const activeProject = projectEnvelope?.project ?? null;
+  const existingProject = activeProject?.kind === 'existing';
+  const previewProjectPath = projectPreviewPath(projectEnvelope);
   const targetRows = useMemo(() => targetSummary(activeProject), [activeProject]);
   const [selectedTargets, setSelectedTargets] = useState<string[]>(loadSelectedTargets);
   const modelGroups = useMemo(() => modelCatalogGroups(dynamicOpenAIModels), [dynamicOpenAIModels]);
@@ -796,6 +852,22 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     }
     return [...refine.logs, refine.partialLine];
   }, [refine.logs, refine.partialLine]);
+  const progress = buildStatusView({
+    updates: refine.liveStatuses,
+    logs: refine.logs,
+    awaitingInput: !!refine.pendingQuestion,
+    awaitingPermission: !!refine.pendingPermission,
+    awaitingMedia: !!refine.pendingMediaApproval,
+  });
+  const pendingAction = refine.pendingMediaApproval ? { panel: 'build-media', label: 'Review media' }
+    : refine.pendingPermission ? { panel: 'build-permission', label: 'Review permission' }
+    : refine.pendingQuestion ? { panel: 'build-question', label: 'Answer question' } : null;
+  const submittedModel = recordedBuildModel(shownJob?.model || refine.model, shownJob?.agentDriver || agentDriver);
+  const submittedFiles = shownJob?.attachments?.length
+    ? shownJob.attachments.map(file => file.filename)
+    : shownJob?.submittedFiles || (refine === localRun ? optimisticHistoryEntry?.attachments.map(file => file.name) || [] : []);
+  const submittedTargets = shownJob?.buildTargets || shownJob?.targets ||
+    (refine === localRun ? optimisticHistoryEntry?.buildTargets : undefined) || [];
 
   const setupStatusText = health?.healthy ? 'Agent ready' : health ? 'Agent needs setup' : healthError ? 'Check failed' : 'Checking agent';
   const shouldFetchOpenAIModels = isAuthMode && selectedProvider === 'openai';
@@ -805,6 +877,11 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   const androidStudioAction = useMemo(() => ideActionFor(ideActions, 'android-studio'), [ideActions]);
   const vscodeAction = useMemo(() => ideActionFor(ideActions, 'vscode'), [ideActions]);
   const selectedProjectPath = projectPath.trim();
+  const unappliedFolder = isProjectPickerOpen && projectPathInput.trim() !== selectedProjectPath;
+  const canOpenTypedFolder = Boolean(projectPathInput.trim()) && (unappliedFolder || !activeProject || Boolean(projectError));
+  useEffect(() => {
+    if (!isProjectPickerOpen) setProjectPathInput(selectedProjectPath);
+  }, [isProjectPickerOpen, selectedProjectPath]);
   const buildPermission = useBuildPermissionChoice(JSON.stringify([selectedProjectPath, agentDriver, cursorModel, claudeModel, agentModel, codexReasoning, selectedOpenCodeModel, selectedModelOption, customModel]));
   const effectiveOpenCodeModel = selectedOpenCodeModel;
   const buildScopeRef = useRef({ path: selectedProjectPath, driver: agentDriver, revision: 0, running: refine.isRunning });
@@ -843,6 +920,36 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     () => resolveOpenCodeModelValue(effectiveOpenCodeModel, recommendedOpenCodeModel),
     [recommendedOpenCodeModel, effectiveOpenCodeModel],
   );
+  // Use the folder returned by a successful open, never text still being edited in the picker.
+  const phoneProjectPath = projectPath || undefined;
+  const phoneProject = activeProject && phoneProjectPath
+    ? { path: phoneProjectPath, name: activeProject.name?.trim() || compactPathLabel(phoneProjectPath) }
+    : null;
+  const initialPhoneModel = phoneBuildModel(agentDriver, connectedModels, {
+    cursor: cursorModel, claude: claudeModel, agent: selectedAgentModel?.id,
+    openCode: isOpenCodeConfigMode ? resolvedOpenCodeModelValue : customModel.trim() || resolvedSelection?.value,
+  });
+  const selectedCatalogID = initialPhoneModel || ((isCodex || isACP) ? agentModel : isOpenCodeConfigMode ? resolvedOpenCodeModelValue : '');
+  function applyBuildModel(id: string) {
+    const driver = modelBuildAgent(id);
+    setAgentDriver(driver);
+    if (driver === 'codex' || driver === 'acp') setAgentModel(id);
+    else if (driver === 'cursor') setCursorModel(id.slice('cursor/'.length));
+    else if (driver === 'claude-code') setClaudeModel(id.slice('claude-code/'.length));
+    else {
+      setCredentialMode('opencode-config');
+      setSelectedOpenCodeModel(id);
+    }
+  }
+  const projectBuildModel = useProjectBuildModel(phoneProjectPath, applyBuildModel, initialPhoneModel);
+  function chooseBuildModel(id: string) {
+    applyBuildModel(id);
+    const sharedId = id === OPENCODE_RECOMMENDED_MODEL_VALUE ? recommendedOpenCodeModel?.value || OPENCODE_DEFAULT_MODEL_VALUE : id;
+    const shareable = buildModelGroups.some(group => group.models.some(model =>
+      sharedId === OPENCODE_DEFAULT_MODEL_VALUE ? modelBuildAgent(model.id) === 'opencode' : model.id === sharedId));
+    projectBuildModel.save(id, shareable ? sharedId : '');
+  }
+
   const selectedOpenCodeModelLabel = useMemo(() => {
     if (effectiveOpenCodeModel === OPENCODE_RECOMMENDED_MODEL_VALUE) {
       return recommendedOpenCodeModel?.fullLabel || 'OpenCode default';
@@ -854,7 +961,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     for (const provider of openCodeConfigProviders) {
       const matchingModel = provider.models.find((model) => `${provider.id}/${model.id}` === effectiveOpenCodeModel);
       if (matchingModel) {
-        return `${provider.displayName || provider.id}: ${matchingModel.displayName || matchingModel.id}`;
+        return `${modelProviderName(provider.id, provider.displayName || provider.id)} · ${matchingModel.displayName || matchingModel.id}`;
       }
     }
 
@@ -931,6 +1038,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
         clearOptimisticOnSuccess?: boolean;
       } = {},
     ) => {
+      const request = ++historyRequest.current;
       const trimmedPath = (pathOverride ?? projectPath).trim();
       if (!trimmedPath) {
         setHistoryEntries([]);
@@ -948,6 +1056,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
 
       try {
         const response = await openCodeApi.getProjectHistory(trimmedPath);
+        if (request !== historyRequest.current) return false;
         if (!response.success) {
           throw new Error(response.error || 'Failed to load build history.');
         }
@@ -959,12 +1068,12 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
         }
         return true;
       } catch (error) {
-        if (!options.silent) {
+        if (request === historyRequest.current) {
           setHistoryError(toErrorMessage(error, 'Failed to load build history.'));
         }
         return false;
       } finally {
-        if (!options.silent) {
+        if (request === historyRequest.current) {
           setIsLoadingHistory(false);
         }
       }
@@ -1022,6 +1131,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   };
 
   const refreshIDEStatus = async (path: string) => {
+    const request = ++ideStatusRequest.current;
     const trimmedPath = path.trim();
     if (!trimmedPath) {
       setIdeStatus(null);
@@ -1034,15 +1144,17 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
 
     try {
       const response = await openCodeApi.getProjectIDEStatus(trimmedPath);
+      if (request !== ideStatusRequest.current) return;
       if (!response.success) {
         throw new Error(response.error || 'Failed to inspect project structure.');
       }
       setIdeStatus(response);
     } catch (error) {
+      if (request !== ideStatusRequest.current) return;
       setIdeStatus(null);
       setIdeStatusError(toErrorMessage(error, 'Failed to inspect IDE project folders.'));
     } finally {
-      setIsLoadingIdeStatus(false);
+      if (request === ideStatusRequest.current) setIsLoadingIdeStatus(false);
     }
   };
 
@@ -1053,7 +1165,6 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
       const lastProject = history[0];
       setProjectHistory(history);
       if (lastProject?.path) {
-        setProjectPath((previous) => previous.trim() || lastProject.path);
         void loadProject(lastProject.path);
       }
     } catch {
@@ -1167,7 +1278,6 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
       setOpenCodeModelsInfo(null);
       setOpenCodeModelsWarning(null);
       setIsLoadingOpenCodeModels(false);
-      setSelectedOpenCodeModel(OPENCODE_RECOMMENDED_MODEL_VALUE);
       return;
     }
 
@@ -1238,28 +1348,6 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   ]);
 
   useEffect(() => {
-    if (!isOpenCodeConfigMode) {
-      return;
-    }
-
-    if (openCodeConfigProviders.length === 0) return;
-    if (
-      selectedOpenCodeModel === OPENCODE_RECOMMENDED_MODEL_VALUE ||
-      selectedOpenCodeModel === OPENCODE_DEFAULT_MODEL_VALUE
-    ) {
-      return;
-    }
-
-    const exists = openCodeConfigProviders.some((provider) =>
-      provider.models.some((model) => `${provider.id}/${model.id}` === selectedOpenCodeModel),
-    );
-
-    if (!exists) {
-      setSelectedOpenCodeModel(OPENCODE_DEFAULT_MODEL_VALUE);
-    }
-  }, [isOpenCodeConfigMode, openCodeConfigProviders, selectedOpenCodeModel]);
-
-  useEffect(() => {
     if (!activeProject) return;
     let cancelled = false;
     const name = activeProject.name || '';
@@ -1306,11 +1394,16 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     void refreshProjectHistory(selectedProjectPath);
   }, [activeProject, isProjectPickerOpen, refreshProjectHistory, refine.isRunning, selectedProjectPath]);
 
+  const completedJobs = projectBuilds.jobs.filter(companionJobIsTerminal).map(job => job.id).join(',');
+  useEffect(() => {
+    if (projectPath && completedJobs) void refreshProjectHistory(projectPath, { silent: true });
+  }, [projectPath, completedJobs, refreshProjectHistory]);
+
   useEffect(() => {
     const previousStatus = previousRefineStatusRef.current;
-    previousRefineStatusRef.current = refine.status;
+    previousRefineStatusRef.current = localRun.status;
 
-    if (previousStatus !== 'running' || refine.status === 'running') {
+    if (previousStatus !== 'running' || localRun.status === 'running') {
       return;
     }
 
@@ -1321,8 +1414,8 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
 
       return {
         ...previous,
-        status: refine.status as OpenCodeHistoryStatus,
-        outputSummary: refine.summary || previous.outputSummary,
+        status: localRun.status as OpenCodeHistoryStatus,
+        outputSummary: localRun.summary || previous.outputSummary,
       };
     });
     if (!selectedProjectPath) {
@@ -1330,7 +1423,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     }
 
     void refreshProjectHistory(selectedProjectPath, { clearOptimisticOnSuccess: true });
-  }, [refine.status, refine.summary, refreshProjectHistory, selectedProjectPath]);
+  }, [localRun.status, localRun.summary, refreshProjectHistory, selectedProjectPath]);
 
   const updateProviderKey = (field: keyof ProviderKeyState, value: string) => {
     setProviderKeys((previous) => {
@@ -1382,8 +1475,18 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     });
   };
 
+  const invalidateProjectLoad = () => {
+    projectLoadRequest.current++;
+    ideStatusRequest.current++;
+    historyRequest.current++;
+    setIsLoadingProject(false);
+    setIsLoadingIdeStatus(false);
+    setIsLoadingHistory(false);
+  };
+
   const clearProjectSelection = () => {
-    setProjectPath('');
+    invalidateProjectLoad();
+    setProjectPathInput('');
     setProjectEnvelope(null);
     setProjectError(null);
     setFolderPickerInfo(null);
@@ -1410,17 +1513,19 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
   };
 
   const openFolderPicker = async () => {
+    const request = projectLoadRequest.current;
     setFolderPickerInfo(null);
     setFolderPickerWarning(null);
     setIsPickingFolder(true);
 
     try {
       const response = await openCodeApi.pickProjectFolder();
+      if (request !== projectLoadRequest.current) return;
 
       if (response.success && response.path) {
-        setProjectPath(response.path);
+        setProjectPathInput(response.path);
         setIsPickingFolder(false);
-        const projectLoaded = await loadProject(response.path);
+        const projectLoaded = await loadProject(response.path, true);
         if (projectLoaded) {
           setFolderPickerInfo('Project folder loaded locally.');
         }
@@ -1487,6 +1592,45 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     } finally {
       attachmentBusy.current = false;
       setIsPickingInstructionFiles(false);
+    }
+  };
+
+  useEffect(() => {
+    setCheckingZip(false);
+    return () => {
+      zipCheck.current?.abort();
+      zipCheck.current = null;
+    };
+  }, [projectPath, isStartingBuild, anyRunning, isLoadingProject, isPickingFolder, isPickingInstructionFiles, showLive, showPhone]);
+
+  const fileDropBusy = anyRunning || isStartingBuild || isLoadingProject || isPickingFolder || isPickingInstructionFiles;
+  const receiveProjectFiles = async (files: File[], importOnly = false) => {
+    if (!files.length || fileDropBusy || zipCheck.current || archive) return;
+    if (!files.some(isZipFile)) {
+      if (importOnly) setFolderPickerWarning('Choose a project ZIP downloaded from Glowbom.');
+      else await attachDroppedFiles(files);
+      return;
+    }
+    const check = new AbortController();
+    zipCheck.current = check;
+    setCheckingZip(true);
+    setFolderPickerWarning(null);
+    try {
+      const result = await findProjectArchive(files, check.signal);
+      if (check.signal.aborted) return;
+      if (result) setArchive(result);
+      else if (importOnly) setFolderPickerWarning('This ZIP has no Glowbom project. Choose a project ZIP downloaded from Glowbom.');
+      else await attachDroppedFiles(files);
+    } catch (cause) {
+      if (!check.signal.aborted) {
+        setFolderPickerWarning(toErrorMessage(cause, 'Could not read this project ZIP. Choose it again.'));
+        setIsProjectPickerOpen(true);
+      }
+    } finally {
+      if (zipCheck.current === check) {
+        zipCheck.current = null;
+        setCheckingZip(false);
+      }
     }
   };
 
@@ -1559,55 +1703,69 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
     }
   };
 
-  const loadProject = async (pathOverride?: string) => {
-    const trimmedPath = (pathOverride ?? projectPath).trim();
+  const loadProject = async (path: string, explicitFolder = false) => {
+    const trimmedPath = path.trim();
     if (!trimmedPath) {
-      setProjectError('Enter a local Glowbom project path first.');
+      setProjectError('Enter the path to a local folder.');
       return false;
     }
 
+    const request = ++projectLoadRequest.current;
+    const current = () => mountedRef.current && request === projectLoadRequest.current;
     setProjectError(null);
     setFolderPickerInfo(null);
-    setProjectEnvelope(null);
-    setIdeStatus(null);
-    setIdeStatusError(null);
-    setIdeOpenInfo(null);
-    setIdeOpenError(null);
-    setHistoryEntries([]);
-    setHistoryError(null);
-    setHistoryInfo(null);
-    setOptimisticHistoryEntry(null);
+    setFolderPickerWarning(null);
     setIsLoadingProject(true);
 
     try {
-      const envelope = await openCodeApi.getProject(trimmedPath);
+      const envelope = await (explicitFolder ? openCodeApi.openFolder(trimmedPath) : openCodeApi.getProject(trimmedPath));
+      if (!current()) return false;
       if (!envelope.success || !envelope.project) {
-        throw new Error(envelope.error || 'The provided path is not a valid Glowbom project.');
+        throw new Error(envelope.error || 'Could not open this project folder.');
       }
-      setProjectPath(trimmedPath);
-      setProjectEnvelope(envelope);
-      setProjectError(null);
+      const root = openedProjectPath(trimmedPath, envelope.path || envelope.paths?.Root || envelope.paths?.root);
+      setProjectPathInput(root);
+      setProjectEnvelope({ ...envelope, path: root });
+      setFormError(null);
+      setIdeStatus(null);
+      setIdeStatusError(null);
+      setIdeOpenInfo(null);
+      setIdeOpenError(null);
+      setHistoryEntries([]);
+      setHistoryError(null);
+      setHistoryInfo(null);
+      setOptimisticHistoryEntry(null);
+      if (envelope.project.kind === 'existing') {
+        setInstructions(previous => previous === DEFAULT_BUILD_INSTRUCTIONS ? '' : previous);
+      }
       setProjectHistory((previous) => {
         const next = upsertProjectHistory(previous, {
-          path: trimmedPath,
-          name: envelope.project?.name?.trim() || compactPathLabel(trimmedPath),
+          path: root,
+          name: envelope.project?.name?.trim() || compactPathLabel(root),
           version: envelope.project?.version?.trim() || '',
           lastOpenedAt: new Date().toISOString(),
-        });
+        }, trimmedPath);
         try {
           window.localStorage.setItem(PROJECT_HISTORY_STORAGE_KEY, JSON.stringify(next));
         } catch {}
         return next;
       });
       setIsProjectPickerOpen(false);
-      void refreshProjectHistory(trimmedPath, { silent: true });
-      await refreshIDEStatus(trimmedPath);
-      return envelope.project;
+      void refreshProjectHistory(root);
+      await refreshIDEStatus(root);
+      return current() && envelope.project;
     } catch (error) {
-      setProjectError(toErrorMessage(error, 'Failed to load project.'));
+      if (current()) {
+        setProjectPathInput(trimmedPath);
+        setIsProjectPickerOpen(true);
+        const message = toErrorMessage(error, 'Could not open this project folder.');
+        setProjectError(!explicitFolder && /failed to read manifest.*no such file/i.test(message)
+          ? 'This folder no longer has a Glowbom project file. Select Open to use the folder again.'
+          : message);
+      }
       return false;
     } finally {
-      setIsLoadingProject(false);
+      if (current()) setIsLoadingProject(false);
     }
   };
 
@@ -1843,7 +2001,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
 
   const startRefine = async () => {
     const requestPermissionMode = buildPermission.permissionMode;
-    if (attachmentBusy.current || refine.isRunning || startingBuildRef.current) return;
+    if (attachmentBusy.current || refine.isRunning || agentBusyInAnotherProject || startingBuildRef.current || isLoadingProject || isPickingFolder || unappliedFolder) return;
     prepareBuildCompletionSound();
     startingBuildRef.current = true;
     setIsStartingBuild(true);
@@ -1856,45 +2014,46 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
       && !buildScopeRef.current.running;
 
     try {
-      let hasLoadedProject = Boolean(activeProject);
-
-      if (!hasLoadedProject) {
-        if (!selectedProjectPath) {
-          setFormError('Choose a local project folder first.');
-          return;
-        }
-
-        const projectLoaded = await loadProject();
-        if (!projectLoaded || !isCurrentBuild()) {
-          return;
-        }
-        hasLoadedProject = true;
-      }
-
-      if (!hasLoadedProject) {
-        setFormError('Choose a valid Glowbom project folder before building.');
+      if (!activeProject || !runPath) {
+        setFormError('Open a local project folder before building.');
+        setIsProjectPickerOpen(true);
         return;
       }
 
-      const finalInstructions = instructions.trim() || DEFAULT_BUILD_INSTRUCTIONS;
+      const finalInstructions = instructions.trim() || (existingProject ? '' : DEFAULT_BUILD_INSTRUCTIONS);
       const runAttachments = instructionAttachments;
-
-      let requestedBuildTargets: string[];
-      try {
-        const currentTargets = await previewRequest(runPath, 'inspect', { requireStackInstructions: true });
-        if (!isCurrentBuild()) return;
-        const availableIDs = new Set([...ALL_TARGET_IDS, ...currentTargets.map((target) => target.target)]);
-        requestedBuildTargets = selectedTargets.filter((id) => availableIDs.has(id));
-        if (!requestedBuildTargets.length) {
-          setFormError('Choose at least one available build target under Project.');
-          setIsProjectPickerOpen(true);
-          return;
-        }
-      } catch (error) {
-        if (isCurrentBuild()) setFormError(toErrorMessage(error, 'Could not load the project stack settings.'));
+      if (!finalInstructions && !runAttachments.length) {
+        setFormError('Describe what you want the agent to do in this folder, or attach a file.');
+        document.getElementById('instructions')?.focus();
         return;
       }
 
+      let requestedBuildTargets: string[] = [];
+      if (!existingProject) {
+        try {
+          const currentTargets = await previewRequest(runPath, 'inspect', { requireStackInstructions: true });
+          if (!isCurrentBuild()) return;
+          const availableIDs = new Set([...ALL_TARGET_IDS, ...currentTargets.map((target) => target.target)]);
+          requestedBuildTargets = selectedTargets.filter((id) => availableIDs.has(id));
+          if (!requestedBuildTargets.length) {
+            setFormError('Choose at least one available build target under Project.');
+            setIsProjectPickerOpen(true);
+            return;
+          }
+        } catch (error) {
+          if (isCurrentBuild()) setFormError(toErrorMessage(error, 'Could not load the project stack settings.'));
+          return;
+        }
+      }
+
+      const openCodeChoiceMissing = isOpenCodeConfigMode && (
+        !!resolvedOpenCodeModelValue || (!isLoadingOpenCodeModels && !openCodeConfigProviders.length && buildModelGroups.length > 0)
+      );
+      if (!catalogLoading && !agentModelError && !initialPhoneModel && (isCodex || isACP || openCodeChoiceMissing)) {
+        setFormError('Choose a connected model beside Build.');
+        requestAnimationFrame(() => document.getElementById('build-model-picker')?.focus());
+        return;
+      }
       if (isCheckingSetup || healthError || health?.healthy === false) {
         setFormError('The selected agent is not ready. Open Settings, refresh the checks, and follow the setup instructions.');
         setIsSettingsOpen(true);
@@ -1985,6 +2144,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
         timestamp: new Date().toISOString(),
         instructions: finalInstructions,
         taskType: 'refine',
+        buildTargets: requestedBuildTargets,
         status: 'running',
         outputSummary: '',
         folderName: '',
@@ -2003,7 +2163,8 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
 
       const voiceSettings = readVoiceSettings();
       const elevenLabsKey = providerKeys.elevenLabsKey.trim() || voiceSettings.elevenLabsKey.trim();
-      void refine.startRefine({
+      setSelectedJobID('');
+      void localRun.startRefine({
         permissionMode: requestPermissionMode,
         onAccepted: buildPermission.onAccepted,
         agentDriver,
@@ -2285,6 +2446,12 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
           </a>
           <nav className="topbar-links" aria-label="Main navigation">
             <button className="button secondary" type="button" onClick={() => setShowLive(true)}>Buzz</button>
+            <button className="button secondary topbar-phone" type="button" aria-label="Connect phone" aria-haspopup="dialog" title="Connect phone" onClick={() => setShowPhone(true)}>
+              <svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+                <rect x="6" y="2" width="12" height="20" rx="3" /><path d="M10 5h4m-3 14h2" />
+              </svg>
+              Phone
+            </button>
             <a href="https://glowbom.com/docs/" rel="noreferrer" target="_blank">Docs</a>
           </nav>
           <div className="workspace-preferences">
@@ -2293,11 +2460,24 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
         </div>
       </header>
 
-      <main className="page">
+      <main className="page"
+        onDragOver={event => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = fileDropBusy || checkingZip ? 'none' : 'copy';
+          setIsDraggingFiles(!fileDropBusy && !checkingZip);
+        }}
+        onDragLeave={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setIsDraggingFiles(false); }}
+        onDrop={event => {
+          if (!event.dataTransfer.types.includes('Files')) return;
+          event.preventDefault();
+          setIsDraggingFiles(false);
+          void receiveProjectFiles(Array.from(event.dataTransfer.files));
+        }}>
         <header className="brand-header brand-header-minimal">
           <div className="brand-copy">
-            <h1>Agent</h1>
-            <p>Sketch to software.</p>
+            <h1>Agent Orchestrator</h1>
+            <p>Run coding agents on your project.</p>
           </div>
         </header>
 
@@ -2306,8 +2486,9 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
             <div className="composer-toolbar-primary">
               <button
                 className={`composer-chip-button ${activeProject ? 'has-value' : ''} ${isProjectPickerOpen ? 'active' : ''}`}
-                disabled={refine.isRunning || isLoadingProject || isPickingInstructionFiles}
+                disabled={refine.isRunning || isLoadingProject || isPickingFolder || isPickingInstructionFiles}
                 onClick={toggleProjectPicker}
+                ref={projectButton}
                 type="button"
               >
                 <span className="composer-chip-label">Project</span>
@@ -2319,7 +2500,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                   <StackOpenMenu projectPath={selectedProjectPath} projectName={activeProject.name} disabled={isLoadingProject} />
                   {renderProjectLaunchButton('xcode', 'Xcode', xcodeAction)}
                   {renderProjectLaunchButton('android-studio', 'Android Studio', androidStudioAction)}
-                  <button className="button secondary tiny" type="button" aria-expanded={isPreviewOpen} onClick={() => setIsPreviewOpen((open) => !open)}>Preview</button>
+                  {previewProjectPath && <button className="button secondary tiny" type="button" aria-expanded={isPreviewOpen} onClick={() => setIsPreviewOpen((open) => !open)}>Preview</button>}
                 </div>
               ) : null}
             </div>
@@ -2363,38 +2544,47 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                 <input
                   className="input"
                   id="projectPath"
+                  aria-label="Project folder path"
+                  aria-describedby="project-folder-help"
+                  disabled={isLoadingProject || isPickingFolder}
                   onChange={(event) => {
-                    setProjectPath(event.target.value);
+                    setProjectPathInput(event.target.value);
                     setFormError(null);
-                    setProjectEnvelope(null);
                     setProjectError(null);
-                    setIdeStatus(null);
-                    setIdeStatusError(null);
-                    setIdeOpenInfo(null);
-                    setIdeOpenError(null);
+                    setFolderPickerWarning(null);
+                    setFolderPickerInfo(null);
                   }}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !isLoadingProject && !refine.isRunning) {
                       event.preventDefault();
-                      void loadProject(event.currentTarget.value);
+                      void loadProject(event.currentTarget.value, true);
                     }
                   }}
                   placeholder="/absolute/path/to/project"
-                  value={projectPath}
+                  value={projectPathInput}
                 />
                 <button
                   className="button secondary"
                   disabled={refine.isRunning || isPickingFolder || isLoadingProject}
-                  onClick={() => void openFolderPicker()}
+                  onClick={() => canOpenTypedFolder ? void loadProject(projectPathInput, true) : void openFolderPicker()}
                   type="button"
                 >
-                  {isPickingFolder ? 'Choosing...' : isLoadingProject ? 'Loading...' : 'Choose'}
+                  {isPickingFolder ? 'Choosing...' : isLoadingProject ? 'Opening...' : canOpenTypedFolder ? 'Open' : 'Choose'}
                 </button>
+                <button className="button secondary" type="button" disabled={fileDropBusy || checkingZip}
+                  onClick={() => zipPicker.current?.click()}>Import ZIP</button>
+                <input ref={zipPicker} type="file" hidden accept=".zip,application/zip,application/x-zip-compressed"
+                  aria-label="Choose a Glowbom project ZIP" onChange={event => {
+                    const files = Array.from(event.currentTarget.files || []);
+                    event.currentTarget.value = '';
+                    void receiveProjectFiles(files, true);
+                  }} />
               </div>
 
+              <p className="meta" id="project-folder-help">Choose a software project or an empty folder. Glowbom adds a <code>glowbom.json</code> file if needed.</p>
               {folderPickerInfo ? <p className="meta ok">{folderPickerInfo}</p> : null}
-              {folderPickerWarning ? <p className="meta warn">{folderPickerWarning}</p> : null}
-              {projectError ? <p className="error-inline">{projectError}</p> : null}
+              {folderPickerWarning ? <p className="meta warn" role="alert">{folderPickerWarning}</p> : null}
+              {projectError ? <p className="error-inline" role="alert">{projectError}</p> : null}
 
               {activeProject ? (
                 <div className="project-summary compact-project-summary">
@@ -2443,7 +2633,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                       )}
                       {renameError ? <p className="error-inline">{renameError}</p> : null}
                       <span className="meta">
-                        v{activeProject.version} · {targetRows.length} target{targetRows.length === 1 ? '' : 's'}
+                        {existingProject ? 'Project folder' : `v${activeProject.version} · ${targetRows.length} target${targetRows.length === 1 ? '' : 's'}`}
                       </span>
                     </div>
                   </div>
@@ -2667,7 +2857,11 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                       </div>
                     ) : (
                       <div className="run-history-list project-history-list">
-                        {historyEntries.map((entry) => renderHistoryEntryCard(entry))}
+                        {historyEntries.slice(0, 5).map((entry) => renderHistoryEntryCard(entry))}
+                        {historyEntries.length > 5 && <button className="button secondary tiny" type="button" onClick={() => {
+                          setIsProjectPickerOpen(false);
+                          document.getElementById('project-build-history')?.focus();
+                        }}>View build history</button>}
                       </div>
                     )}
                   </div>
@@ -2683,7 +2877,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                         className={`history-item ${isCurrent ? 'current' : ''}`}
                         key={entry.path}
                         onClick={() => {
-                          setProjectPath(entry.path);
+                          setProjectPathInput(entry.path);
                           void loadProject(entry.path);
                         }}
                         type="button"
@@ -2771,7 +2965,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                 <button
                   className="button secondary tiny"
                   disabled={isCheckingSetup || refine.isRunning}
-                  onClick={() => void refreshSetup()}
+                  onClick={() => { setCatalogVersion(version => version + 1); void refreshSetup(); }}
                   type="button"
                 >
                   {isCheckingSetup ? 'Checking...' : 'Refresh'}
@@ -2794,10 +2988,20 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                 </span>
               </div>
 
+              {(agentModelError || openCodeNotice) && <p className="meta warn" role="status">{agentModelError || openCodeNotice}</p>}
               <label className="field-label" htmlFor="agentDriver">Coding agent</label>
               <select className="input" id="agentDriver" value={agentDriver}
                 disabled={isStartingBuild || anyRunning}
-                onChange={(event) => setAgentDriver(event.target.value as BuildAgent)}>
+                onChange={event => {
+                  const driver = event.target.value as BuildAgent;
+                  const options = agentModels(connectedModels, driver);
+                  const selected = driver === 'opencode' ? selectedOpenCodeModel
+                    : driver === 'cursor' ? 'cursor/' + (cursorModel || 'auto')
+                    : driver === 'claude-code' ? 'claude-code/' + claudeModel
+                    : options.find(model => model.id === agentModel)?.id || options.find(model => model.isDefault)?.id || options[0]?.id;
+                  if (selected) chooseBuildModel(selected);
+                  else { setAgentDriver(driver); projectBuildModel.save('', ''); }
+                }}>
                 <option value="opencode">OpenCode</option>
                 <option value="cursor">Cursor</option>
                 <option value="claude-code">Claude Code</option>
@@ -2808,18 +3012,17 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                 <div>
                   <fieldset disabled={refine.isRunning} style={{ border: 0, padding: 0, margin: 0 }}>{isCodex ? <CodexSettings /> : <ACPSettings />}</fieldset>
                   <label className="field-label" htmlFor="connectedAgentModel">{isACP ? 'ACP connection' : 'Codex model'}</label>
-                  <select className="input" id="connectedAgentModel" disabled={refine.isRunning || !availableAgentModels.length} value={agentModel} onChange={event => setAgentModel(event.target.value)}>
+                  <select className="input" id="connectedAgentModel" disabled={refine.isRunning || !availableAgentModels.length} value={agentModel} onChange={event => { if (event.target.value) chooseBuildModel(event.target.value); }}>
                     <option value="">Choose a connected {isACP ? 'agent' : 'model'}</option>
                     {availableAgentModels.map(model => <option key={model.id} value={model.id}>{model.name}</option>)}
                   </select>
                   {isCodex && <CodexReasoningPicker model={selectedAgentModel} value={codexReasoning} disabled={refine.isRunning} onChange={setCodexReasoning} />}
-                  {agentModelError && <p className="meta warn">{agentModelError}</p>}
                 </div>
               ) : isClaude ? (
                 <div>
                   <p className="meta">Install Claude Code and run <code>claude auth login</code> on this computer, then refresh. Uses your Claude Code account.</p>
                   <label className="field-label" htmlFor="claudeModel">Claude Code model</label>
-                  <select className="input" id="claudeModel" value={claudeModel} disabled={refine.isRunning} onChange={event => setClaudeModel(event.target.value)}>
+                  <select className="input" id="claudeModel" value={claudeModel} disabled={refine.isRunning} onChange={event => chooseBuildModel('claude-code/' + event.target.value)}>
                     <option value="default">Default</option><option value="sonnet">Sonnet</option><option value="opus">Opus</option><option value="haiku">Haiku</option>
                   </select>
                   <p className="meta">Model availability depends on your Claude Code account. Automatic project media generation is unavailable with Claude Code.</p>
@@ -2830,7 +3033,8 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                   <label className="field-label" htmlFor="cursorModel">Cursor model (optional)</label>
                   <input className="input" id="cursorModel" value={cursorModel}
                     disabled={refine.isRunning} placeholder="Cursor default"
-                    onChange={(event) => setCursorModel(event.target.value)} />
+                    onChange={(event) => setCursorModel(event.target.value)}
+                    onBlur={event => chooseBuildModel('cursor/' + (event.target.value.trim().replace(/^cursor\//, '') || 'auto'))} />
                   <p className="meta">Use a model from <code>cursor-agent models</code>, or leave blank for the default.</p>
                   <p className="meta">Build lets Cursor edit files and run commands without individual confirmations, using your local Cursor permissions. Automatic project media generation is unavailable with Cursor.</p>
                 </div>
@@ -2882,17 +3086,15 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                       className="input"
                       disabled={refine.isRunning || isLoadingOpenCodeModels}
                       id="modelPreset"
-                      onChange={(event) => setSelectedOpenCodeModel(event.target.value)}
+                      onChange={event => chooseBuildModel(event.target.value)}
                       value={selectedOpenCodeModel}
                     >
                       <option value={OPENCODE_RECOMMENDED_MODEL_VALUE}>
                         {recommendedOpenCodeModel?.fullLabel || 'Recommended OpenCode model'}
                       </option>
-                      {recommendedOpenCodeModel ? (
-                        <option value={OPENCODE_DEFAULT_MODEL_VALUE}>OpenCode default</option>
-                      ) : null}
+                      <option value={OPENCODE_DEFAULT_MODEL_VALUE}>OpenCode default</option>
                       {openCodeConfigProviders.map((provider) => (
-                        <optgroup key={provider.id} label={provider.displayName || provider.id}>
+                        <optgroup key={provider.id} label={modelProviderName(provider.id, provider.displayName || provider.id)}>
                           {provider.models.map((model) => (
                             <option key={`${provider.id}-${model.id}`} value={`${provider.id}/${model.id}`}>
                               {model.displayName || model.id}
@@ -3091,29 +3293,29 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
             </div>
           ) : null}
 
-          <div className={`composer-input-wrap ${isDraggingFiles ? 'is-dragging' : ''}`}
-            onDragOver={(event) => {
-              if (!event.dataTransfer.types.includes('Files')) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = refine.isRunning || isPickingInstructionFiles ? 'none' : 'copy';
-              setIsDraggingFiles(!refine.isRunning && !isPickingInstructionFiles);
-            }}
-            onDragLeave={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setIsDraggingFiles(false); }}
-            onDrop={(event) => {
-              event.preventDefault();
-              setIsDraggingFiles(false);
-              if (!refine.isRunning) void attachDroppedFiles(Array.from(event.dataTransfer.files));
-            }}>
-            {isDraggingFiles ? <div className="composer-drop-hint">Drop files to attach</div> : null}
+          {checkingZip && <div className="row" role="status"><span>Checking project ZIP…</span>
+            <button className="button secondary tiny" type="button" onClick={() => {
+              zipCheck.current?.abort(); zipCheck.current = null; setCheckingZip(false);
+            }}>Cancel</button></div>}
+          <div className={`composer-input-wrap ${isDraggingFiles ? 'is-dragging' : ''}`}>
+            {isDraggingFiles ? <div className="composer-drop-hint">Drop a project ZIP to import, or files to attach</div> : null}
             {refine.isRunning ? (
-              optimisticHistoryEntry ? (
-                renderHistoryEntryCard(optimisticHistoryEntry)
-              ) : (
-                <div className="empty-inline-state">
-                  <strong>Preparing current build...</strong>
-                  <p className="meta">Glowbom OSS is working on the current run.</p>
+              <div className="run-history-item optimistic current-build-request">
+                <div className="run-history-item-title">{!staleActivity && <span className="history-spinner" aria-hidden="true" />}
+                  {staleActivity ? 'Last known build activity' : shownJob?.source === 'phone' ? 'Building from phone' : 'Current build'}
                 </div>
-              )
+                <div className="row">
+                  <p role="status" className="run-history-item-summary">{staleActivity ? projectBuilds.error : progress.current}</p>
+                  {!staleActivity && pendingAction && <button type="button" className="button secondary tiny" aria-controls={pendingAction.panel}
+                    onClick={() => document.getElementById(pendingAction.panel)?.focus()}>{pendingAction.label}</button>}
+                </div>
+                {staleActivity && <p className="meta">Last update · {progress.current}</p>}
+                {(refine.request || shownJob?.instructions) && <p className="build-submitted-prompt">{refine.request || shownJob?.instructions}</p>}
+                {submittedModel && <p className="meta">{submittedModel}</p>}
+                {submittedFiles.length > 0 && <div className="run-history-item-attachments" aria-label="Submitted files">
+                  {submittedFiles.map((name, index) => <span className="history-attachment-chip" key={index}>{name}</span>)}
+                </div>}
+              </div>
             ) : (
               <textarea
                 className="input minimal-input"
@@ -3123,32 +3325,33 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
                   setInstructions(event.target.value);
                   setFormError(null);
                 }}
-                placeholder="What should Glowbom build? Drop screenshots or files here."
+                placeholder={existingProject ? 'What should the agent do in this folder?' : 'What should Glowbom build? Drop screenshots or files here.'}
                 rows={7}
                 value={instructions}
               />
             )}
           </div>
 
-          {activeProject ? <div className="composer-build-targets">                  <span className="meta">Build targets</span>
-                  <div className="chip-list" role="group" aria-label="Build targets">
-                    {buildTargets.map((target) => (
-                      <label className={`chip chip-selectable ${selectedBuildTargets.includes(target.id) ? '' : 'chip-deselected'}`} key={target.id}>
-                        <input
-                          type="checkbox"
-                          checked={selectedBuildTargets.includes(target.id)}
-                          onChange={() => toggleTarget(target.id)}
-                          disabled={refine.isRunning}
-                        />
-                        {target.label}
-                      </label>
-                    ))}
-                  </div>
-</div> : null}
+          {activeProject && !existingProject && <div className="composer-build-targets">
+            <span className="meta">Build targets</span>
+            <div className="chip-list" role="group" aria-label="Build targets">
+              {refine.isRunning
+                ? submittedTargets.length
+                  ? submittedTargets.map(id => <span className="chip" key={id}>{buildTargets.find(target => target.id === id)?.label || id}</span>)
+                  : <span className="meta">Project defaults</span>
+                : buildTargets.map(target => (
+                  <label className={`chip chip-selectable ${selectedBuildTargets.includes(target.id) ? '' : 'chip-deselected'}`} key={target.id}>
+                    <input type="checkbox" checked={selectedBuildTargets.includes(target.id)} onChange={() => toggleTarget(target.id)} />
+                    {target.label}
+                  </label>
+                ))}
+            </div>
+          </div>}
 
           {!refine.isRunning && <BuildPermissionControl driver={agentDriver} checked={buildPermission.allowAll} onChange={buildPermission.setAllowAll} disabled={isStartingBuild} />}
           {refine.isRunning && refine.permissionMode === 'all' && <p className="meta-text" role="status"><strong>Allow all for this build is active.</strong> {allBuildPermissionScope}</p>}
           {formError ? <p className="error-inline composer-error" role="alert">{formError}</p> : null}
+          {agentBusyInAnotherProject && <p className="meta">This agent is building another project.</p>}
           {!formError && projectError && !isProjectPickerOpen ? <p className="error-inline composer-error">{projectError}</p> : null}
           {!isProjectPickerOpen && historyError ? <p className="error-inline composer-error">{historyError}</p> : null}
           {!isProjectPickerOpen && historyInfo ? <p className="meta ok composer-note">{historyInfo}</p> : null}
@@ -3156,7 +3359,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
           <div className="composer-footer minimal-composer-footer">
             <div className="composer-footer-copy">
               {refine.summary ? <p className="summary-text">{refine.summary}</p> : null}
-              {refine.hasSession && !refine.isRunning ? (
+              {refine === localRun && refine.hasSession && !refine.isRunning ? (
                 <label className="toggle-label">
                   <input
                     type="checkbox"
@@ -3168,16 +3371,19 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
               ) : !refine.summary ? (
                 <p className="meta minimal-meta">
                   {activeProject ? projectButtonLabel : 'Choose a project'}
-                  {` · `}
-                  {agentStatusSummary}
                 </p>
               ) : null}
             </div>
             <div className="row composer-actions">
-              <span className={`run-status status-${refine.status}`}>{RUN_STATUS_LABEL[refine.status]}</span>
+              <span className={`run-status status-${refine.status}`}>{staleActivity && refine.isRunning ? 'Updates paused' : refine.isAwaitingInput ? 'Waiting for input' : RUN_STATUS_LABEL[refine.status]}</span>
+              {!refine.isRunning && <BuildModelPicker groups={buildModelGroups} value={selectedCatalogID} loading={catalogLoading}
+                currentLabel={selectedCatalogID || !isOpenCodeConfigMode ? agentStatusSummary : 'Choose a model'}
+                onRefresh={() => setCatalogVersion(version => version + 1)} error={agentModelError || openCodeNotice}
+                disabled={anyRunning || isStartingBuild} onChange={chooseBuildModel}
+                onSettings={() => { setIsProjectPickerOpen(false); setIsContextOpen(false); setIsSettingsOpen(true); requestAnimationFrame(() => document.getElementById('agentDriver')?.focus()); }} />}
               <button
                 className="button"
-                disabled={refine.isRunning || refine.isSubmittingInput || isLoadingProject || isPickingFolder || isPickingInstructionFiles || isStartingBuild}
+                disabled={refine.isRunning || agentBusyInAnotherProject || refine.isSubmittingInput || unappliedFolder || isLoadingProject || isPickingFolder || isPickingInstructionFiles || isStartingBuild}
                 onClick={() => {
                   void startRefine();
                 }}
@@ -3185,18 +3391,19 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
               >
                 Build
               </button>
-              <button className="button danger" disabled={!refine.isRunning} onClick={refine.stopRun} type="button">
-                Stop
+              <button className="button danger" disabled={!refine.isRunning || refine.isStopping} onClick={refine.stopRun} type="button">
+                {refine.isStopping ? 'Stopping…' : 'Stop'}
               </button>
             </div>
+            {projectBuildModel.error && <p className="meta warn" role="status">{projectBuildModel.error}</p>}
           </div>
         </section>
 
-        { activeProject && selectedProjectPath ? (
-          <ProjectPreview key={selectedProjectPath} projectPath={selectedProjectPath} runStatus={refine.status} runId={refine.projectPath === selectedProjectPath ? refine.runId : undefined} hidden={!isPreviewOpen} onShow={() => setIsPreviewOpen(true)} onTargetsChange={handlePreviewTargets} onStackAdded={handleStackAdded} />
+        {previewProjectPath ? (
+          <ProjectPreview key={`preview-${previewProjectPath}`} projectPath={previewProjectPath} runStatus={refine.status} runId={refine.projectPath === previewProjectPath ? refine.runId : undefined} hidden={!isPreviewOpen} onShow={() => setIsPreviewOpen(true)} onTargetsChange={handlePreviewTargets} onStackAdded={handleStackAdded} />
         ) : null}
 
-        <section className="card activity-card">
+        <section className="card activity-card" id="build-activity" tabIndex={-1}>
           <div className="card-title-row">
             <div>
               <h2>Activity</h2>
@@ -3213,10 +3420,11 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
           </div>
 
           {refine.error ? <p className="error-inline">{refine.error}</p> : null}
+          {projectBuilds.error && !(staleActivity && refine.isRunning) && <p className="error-inline" role="status">{projectBuilds.error}</p>}
 
           <div className="console" onScroll={onConsoleScroll} ref={consoleRef}>
             {runLogs.length === 0 ? (
-              <p className="placeholder">Ready. Choose a project folder, describe the work, and click Build.</p>
+              <p className="placeholder">{refine.isRunning ? progress.current : refine.summary || 'Ready. Choose a project folder, describe the work, and click Build.'}</p>
             ) : (
               runLogs.map((line, index) =>
                 renderConsoleLine(line, index, index === runLogs.length - 1 && !!refine.partialLine),
@@ -3236,7 +3444,7 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
           ) : null}
 
           {refine.pendingQuestion ? (
-          <div className="input-panel">
+          <div className="input-panel" id="build-question" tabIndex={-1}>
             <h3>Agent needs input</h3>
             <p>{refine.pendingQuestion.prompt}</p>
 
@@ -3312,35 +3520,46 @@ export default function App({ runs, ...appearance }: AppearanceProps & { runs: R
           </div>
         ) : null}
 
-          {refine.pendingPermission ? (
-          <div className="input-panel">
-            <h3>Permission requested</h3>
-            <p>{refine.pendingPermission.title}</p>
-            {refine.pendingPermission.message ? <p className="meta-text">{refine.pendingPermission.message}</p> : null}
-            {refine.pendingPermission.pattern ? (
-              <p className="meta-text">Pattern: {refine.pendingPermission.pattern}</p>
-            ) : null}
-
-            {agentPermissionResponses(refine.pendingPermission).includes('all') && <p className="meta-text">{allBuildPermissionScope}</p>}
-            <div className="row">
-              {agentPermissionResponses(refine.pendingPermission).map(response => <button
-                key={response}
-                className={response === 'once' ? 'button' : response === 'reject' || response === 'cancel' ? 'button danger' : 'button secondary'}
-                disabled={refine.isSubmittingInput}
-                onClick={() => { void refine.respondToPermission(response); }}
-              >{permissionResponseLabels[response]}</button>)}
-            </div>
-          </div>
-          ) : null}
+          {refine.pendingPermission && (
+            <BuildPermissionPrompt id="build-permission" permission={refine.pendingPermission} busy={refine.isSubmittingInput} onRespond={refine.respondToPermission} />
+          )}
 
           {refine.pendingMediaApproval ? (
-            <div className="input-panel">
+            <div className="input-panel" id="build-media" tabIndex={-1}>
               <MediaApprovalEditor key={refine.pendingMediaApproval.id} approval={refine.pendingMediaApproval} busy={refine.isSubmittingInput} error={refine.error} onRespond={refine.respondToMediaApproval} />
             </div>
           ) : null}
 
         </section>
+        {projectPath && <ProjectBuildHistory key={`history-${projectPath}`} jobs={projectBuilds.jobs} stale={!!projectBuilds.error} archive={historyEntries}
+          busy={refine.isRunning || isStartingBuild} loading={isLoadingHistory} error={historyError}
+          onRetry={() => { void refreshProjectHistory(projectPath); }} onRestore={entry => {
+            restoreHistoryEntry(entry);
+            document.getElementById('instructions')?.focus();
+          }}
+          onView={job => {
+            setSelectedJobID(job.id);
+            document.getElementById('build-activity')?.focus();
+          }} />}
       </main>
+      {archive && <ProjectImportDialog archive={archive} blocked={anyRunning || isStartingBuild}
+        onClose={() => {
+          setArchive(null);
+          requestAnimationFrame(() => { if (document.activeElement === document.body) projectButton.current?.focus(); });
+        }}
+        onOpen={async project => Boolean(await loadProject(project.path))} />}
+      {showPhone && <PhoneConnectionDialog project={phoneProject} model={initialPhoneModel}
+        modelLabel={initialPhoneModel === OPENCODE_DEFAULT_MODEL_VALUE ? 'the OpenCode default' : modelAttributionLabel(connectedModels.find(model => model.id === initialPhoneModel), initialPhoneModel)}
+        onSharedWithoutModel={projectBuildModel.onSharedWithoutModel}
+        onClose={() => setShowPhone(false)}
+        onChooseProject={() => {
+          setShowPhone(false);
+          setIsContextOpen(false);
+          setIsSettingsOpen(false);
+          setIsProjectPickerOpen(true);
+          window.requestAnimationFrame(() => document.getElementById('projectPath')?.focus());
+        }}
+      />}
       {showLive && <GlowbomLiveSettings elevenLabsKey={providerKeys.elevenLabsKey} onClose={() => setShowLive(false)} />}
     </div>
   );

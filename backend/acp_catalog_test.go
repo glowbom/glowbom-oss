@@ -60,7 +60,7 @@ func TestACPCatalogRemainsAvailableWhenNativeRuntimeTimesOut(t *testing.T) {
 				cancel()
 			}
 			pending.Add(1)
-			models, err := service.connectedModels(ctx)
+			models, _, err := service.connectedModels(ctx)
 			if test.cancel {
 				if !errors.Is(err, context.Canceled) || len(models) != 0 {
 					t.Fatalf("cancellation returned models=%+v err=%v", models, err)

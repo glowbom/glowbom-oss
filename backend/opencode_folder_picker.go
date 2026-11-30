@@ -13,11 +13,13 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 )
 
 const folderPickerCanceledToken = "__GLOWBOM_PICKER_CANCELED__"
-const folderPickerOpenPrompt = "Select local Glowbom project folder"
+const folderPickerOpenPrompt = "Choose a project folder to open"
 const folderPickerSavePrompt = "Choose where to save your Glowbom project"
+const folderPickerTimeout = 2 * time.Minute
 
 var nativeProjectPickerMu sync.Mutex
 var errNativeProjectPickerBusy = errors.New("A folder chooser is already open.")
@@ -73,9 +75,11 @@ func openCodePickProjectFolderHandler(w http.ResponseWriter, r *http.Request) {
 	)
 
 	start, prompt := pickerStartPath(w, r)
+	ctx, cancel := context.WithTimeout(r.Context(), folderPickerTimeout)
+	defer cancel()
 	switch runtime.GOOS {
 	case "darwin":
-		path, canceled, err = pickProjectFolderMacOS(start, prompt)
+		path, canceled, err = pickProjectFolderMacOSWithContext(ctx, start, prompt, true)
 	case "windows":
 		path, canceled, err = pickProjectFolderWindows(prompt)
 	case "linux":
@@ -89,6 +93,22 @@ func openCodePickProjectFolderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_ = json.NewEncoder(w).Encode(openCodeProjectPickResponse{
+			Error: "The folder chooser timed out. Try again and choose a folder, or cancel the import.",
+		})
+		return
+	}
+	if ctx.Err() != nil {
+		canceled = true
+		err = nil
+	}
+	if errors.Is(err, errNativeProjectPickerBusy) {
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(openCodeProjectPickResponse{Error: "A folder chooser is already open. Finish or cancel it, then try again."})
+		return
+	}
 	if err != nil {
 		w.WriteHeader(http.StatusInternalServerError)
 		_ = json.NewEncoder(w).Encode(openCodeProjectPickResponse{
@@ -265,7 +285,7 @@ func pickProjectFolderMacOSWithContext(ctx context.Context, start, prompt string
 	}
 	cmd := exec.CommandContext(ctx, "osascript", args...)
 	cmd.Stdin = strings.NewReader(`on run argv
-  set pickerPrompt to "Select local Glowbom project folder"
+  set pickerPrompt to "Choose a project folder to open"
   try
     if (count of argv) > 2 then
       if item 3 of argv is "foreground" then activate

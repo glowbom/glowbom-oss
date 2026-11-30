@@ -79,6 +79,7 @@ func assertVideoSettingsSecretsAbsent(t *testing.T, directories []string, secret
 }
 
 func TestMediaApprovalVideoSettingsSurviveReviewAndGeneration(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "video-fixture-token")
 	for _, test := range []struct {
 		name    string
@@ -226,6 +227,7 @@ func TestInvalidReviewedVideoSettingsNeverReachGeneration(t *testing.T) {
 }
 
 func TestMediaPostPassSavedVideoKeyRequiresInternalAuthentication(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	for _, test := range []struct {
 		name      string
 		request   OpenCodeMediaPostPassRequest
@@ -352,6 +354,7 @@ func TestMediaApprovalSavedVideoFlagRequiresAuthenticatedResponse(t *testing.T) 
 }
 
 func TestMediaPostPassSubscriptionVideoCannotForgeAuthentication(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "video-fixture-token")
 	project, plan := videoSettingsFixture(t)
 	item := plan.Items[1]
@@ -378,6 +381,7 @@ func TestMediaPostPassSubscriptionVideoCannotForgeAuthentication(t *testing.T) {
 }
 
 func TestMediaApprovalSubscriptionVideoRequiresAuthenticatedResponse(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "video-fixture-token")
 	project, plan := videoSettingsFixture(t)
 	items := append([]OpenCodeMediaApprovalItem{}, plan.Items...)
@@ -478,5 +482,25 @@ func TestPostPassStudioAssetsRespectDirectoryOverride(t *testing.T) {
 	assets, err := loadStudioAssets()
 	if err != nil || len(assets) != 1 || assets[0] != fixture {
 		t.Fatalf("Studio directory override was ignored: assetCount=%d err=%v", len(assets), err)
+	}
+}
+
+func TestMediaPostPassSubscriptionVideoReleaseGate(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "")
+	store := &postPassVideoTestKeyStore{key: "must-not-spend-api-credits"}
+	previous := studioVideoKeys
+	studioVideoKeys = store
+	t.Cleanup(func() { studioVideoKeys = previous })
+	mockPostPassVideoSettings(t, func(context.Context, string, studioVideoOptions, string, []byte, string) ([]byte, error) {
+		t.Fatal("disabled subscription reached video generation")
+		return nil, nil
+	})
+	request := OpenCodeMediaPostPassRequest{videoSubscriptionAuthorized: true, videoSavedKeyAuthorized: true, VideoUseSavedKey: true, VideoAPIKeys: map[string]string{"xai-api": "must-not-spend-api-credits"}}
+	if _, err := resolvePostPassVideoKey(context.Background(), request, "xai-subscription"); !errors.Is(err, errGrokSubscriptionMediaDisabled) {
+		t.Fatalf("disabled post-pass credentials returned %v", err)
+	}
+	_, err := materializeVideoPlaceholder(context.Background(), request, t.TempDir(), postPassVideoPlaceholder{sourceID: "xai-subscription", prompt: "A tiny clip"}, nil, nil, &OpenCodeMediaPostPassResponse{})
+	if !errors.Is(err, errGrokSubscriptionMediaDisabled) || store.reads != 0 {
+		t.Fatalf("disabled post-pass read API credentials or returned wrong error: reads=%d err=%v", store.reads, err)
 	}
 }

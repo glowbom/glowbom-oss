@@ -7,6 +7,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -26,13 +29,92 @@ func TestAccountBridgeRequiresAuthenticationEvenWithoutGlobalToken(t *testing.T)
 		t.Setenv("GLOWBOM_SERVER_TOKEN", token)
 		t.Setenv("GLOWBY_SERVER_TOKEN", "")
 		b := newAccountBridge(func(context.Context, ...string) ([]byte, error) { t.Fatal("unauthorized command ran"); return nil, nil })
-		for _, path := range []string{"/account/status", "/account/login", "/account/logout", "/account/login/cancel", "/account/project"} {
+		for _, path := range []string{"/account/status", "/account/login", "/account/login/review", "/account/logout", "/account/login/cancel", "/account/project", "/account/project/setup"} {
 			w := httptest.NewRecorder()
 			b.ServeHTTP(w, httptest.NewRequest("POST", path, nil))
 			if w.Code != 401 {
 				t.Fatalf("%s accepted unauthenticated request", path)
 			}
 		}
+	}
+}
+
+func TestReviewAccountBridgeIsolatesLoginAndClearsOnlySuccessfulPreview(t *testing.T) {
+	t.Setenv("GLOWBOM_SERVER_TOKEN", "fixture-token")
+	isolateDemoAccess(t)
+	code := "GBR-" + strings.Repeat("F", 43)
+	for _, outcome := range []struct {
+		state string
+		err   error
+	}{
+		{"failed", errors.New("rejected")}, {"canceled", errReviewLoginDenied}, {"complete", nil},
+	} {
+		success := outcome.err == nil
+		b := newAccountBridge(func(context.Context, ...string) ([]byte, error) {
+			t.Error("started an ordinary login")
+			return nil, nil
+		})
+		submitDemoCode(t, "GLOWBOM-YC")
+		submitDemoCode(t, "GLOWBOM-EXPERIMENTAL-ON")
+		release := make(chan struct{})
+		b.runReview = func(_ context.Context, s string) error {
+			if s != code {
+				t.Error("review code changed")
+			}
+			<-release
+			return outcome.err
+		}
+		post := func(body string) *httptest.ResponseRecorder {
+			r := httptest.NewRequest("POST", "/account/login/review", strings.NewReader(body))
+			r.Header.Set("Authorization", "Bearer fixture-token")
+			w := httptest.NewRecorder()
+			b.ServeHTTP(w, r)
+			return w
+		}
+		for _, invalid := range []string{"", "{}", `{"reviewCode":"GLOWBOM-YC"}`, `{"reviewCode":"` + code + `","uid":"custom"}`} {
+			if w := post(invalid); w.Code != http.StatusBadRequest {
+				t.Fatal("accepted malformed review login")
+			}
+		}
+		body := `{"reviewCode":"` + code + `"}`
+		w := post(body)
+		if w.Code != 202 || !strings.Contains(w.Body.String(), `"review":true`) || strings.Contains(w.Body.String(), code) {
+			t.Fatal("review sign-in did not start safely")
+		}
+		if post(body).Code != 409 || accountTestRequest(b, "POST", "/account/login").Code != 409 {
+			t.Fatal("a concurrent sign-in replaced or joined the review attempt")
+		}
+		if !strings.Contains(accountTestRequest(b, "GET", "/account/login").Body.String(), `"review":true`) || currentDemoAccess.Load().Session == nil {
+			t.Fatal("pending review changed the current workspace")
+		}
+		close(release)
+		<-b.loginDone
+		state := accountTestRequest(b, "GET", "/account/login").Body.String()
+		if !strings.Contains(state, `"review":true`) || !strings.Contains(state, outcome.state) || strings.Contains(state, code) {
+			t.Fatal("incorrect review result")
+		}
+		preview := currentDemoAccess.Load()
+		if (preview.Session == nil) != success || !preview.ExperimentalEnabled {
+			t.Fatal("incorrect team preview or experimental settings after review")
+		}
+	}
+}
+
+func TestReviewAccountBridgePassesInviteThroughStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fixture executable uses a POSIX shell")
+	}
+	code := "GBR-" + strings.Repeat("Z", 43)
+	path := filepath.Join(t.TempDir(), "fixture-glowbom")
+	script := "#!/bin/sh\n" +
+		"[ \"$#\" = 2 ] && [ \"$1\" = login ] && [ \"$2\" = --review-code-stdin ] || exit 1\n" +
+		"[ \"$(cat)\" = '" + code + "' ]\n"
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GLOWBOM_CLI_BIN", path)
+	if err := runReviewLogin(context.Background(), code); err != nil {
+		t.Fatal("CLI invocation did not use the expected arguments and standard input")
 	}
 }
 

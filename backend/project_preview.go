@@ -17,7 +17,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,28 +28,30 @@ import (
 )
 
 type previewTarget struct {
-	Target          string   `json:"target"`
-	Name            string   `json:"name"`
-	Directory       string   `json:"directory"`
-	Command         []string `json:"command,omitempty"`
-	Description     string   `json:"description,omitempty"`
-	Preset          string   `json:"preset,omitempty"`
-	PreviewMode     string   `json:"previewMode,omitempty"`
-	PreviewNotes    string   `json:"previewNotes,omitempty"`
-	CanOpenFolder   bool     `json:"canOpenFolder"`
-	CanOpenTerminal bool     `json:"canOpenTerminal"`
-	Revision        string   `json:"revision,omitempty"`
-	Kind            string   `json:"kind"`
-	Available       bool     `json:"available"`
-	NeedsInstall    bool     `json:"needsInstall"`
-	Reason          string   `json:"reason,omitempty"`
-	Status          string   `json:"status"`
-	ID              string   `json:"id,omitempty"`
-	URL             string   `json:"url,omitempty"`
-	Error           string   `json:"error,omitempty"`
-	Logs            []string `json:"logs,omitempty"`
-	directory       string
-	cli             string
+	TranslationID          string   `json:"translationId,omitempty"`
+	TranslationDescription string   `json:"translationDescription,omitempty"`
+	Target                 string   `json:"target"`
+	Name                   string   `json:"name"`
+	Directory              string   `json:"directory"`
+	Command                []string `json:"command,omitempty"`
+	Description            string   `json:"description,omitempty"`
+	Preset                 string   `json:"preset,omitempty"`
+	PreviewMode            string   `json:"previewMode,omitempty"`
+	PreviewNotes           string   `json:"previewNotes,omitempty"`
+	CanOpenFolder          bool     `json:"canOpenFolder"`
+	CanOpenTerminal        bool     `json:"canOpenTerminal"`
+	Revision               string   `json:"revision,omitempty"`
+	Kind                   string   `json:"kind"`
+	Available              bool     `json:"available"`
+	NeedsInstall           bool     `json:"needsInstall"`
+	Reason                 string   `json:"reason,omitempty"`
+	Status                 string   `json:"status"`
+	ID                     string   `json:"id,omitempty"`
+	URL                    string   `json:"url,omitempty"`
+	Error                  string   `json:"error,omitempty"`
+	Logs                   []string `json:"logs,omitempty"`
+	directory              string
+	cli                    string
 }
 
 type previewRequest struct {
@@ -62,17 +66,24 @@ type previewRequest struct {
 }
 
 type previewDefinition struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Directory    string   `json:"directory"`
-	Command      []string `json:"command,omitempty"`
-	Description  string   `json:"description,omitempty"`
-	Preset       string   `json:"preset,omitempty"`
-	PreviewMode  string   `json:"previewMode,omitempty"`
-	PreviewNotes string   `json:"previewNotes,omitempty"`
+	TranslationID          string   `json:"translationId,omitempty"`
+	TranslationDescription string   `json:"translationDescription,omitempty"`
+	ID                     string   `json:"id"`
+	Name                   string   `json:"name"`
+	Directory              string   `json:"directory"`
+	Command                []string `json:"command,omitempty"`
+	Description            string   `json:"description,omitempty"`
+	Preset                 string   `json:"preset,omitempty"`
+	PreviewMode            string   `json:"previewMode,omitempty"`
+	PreviewNotes           string   `json:"previewNotes,omitempty"`
 }
 
 func readPreviewDefinitions(project string) ([]previewDefinition, error) {
+	state, err := readProjectStackRegistry(project)
+	return state.targets, err
+}
+
+func readSavedPreviewDefinitions(project string) ([]previewDefinition, error) {
 	defs := []previewDefinition{{ID: "prototype", Name: "Prototype", Directory: "prototype"}, {ID: "web", Name: "Web", Directory: "web"}}
 	root, err := os.OpenRoot(project)
 	if err != nil {
@@ -102,7 +113,14 @@ func readPreviewDefinitions(project string) ([]previewDefinition, error) {
 	return defs, nil
 }
 
+func isDefaultTranslation(id string) bool {
+	return id == "prototype" || id == "swiftui" || id == "kotlin" || id == "nextjs"
+}
+
 func validatePreviewDefinition(d previewDefinition) error {
+	if (d.TranslationID != "" && (!chatStackIDPattern.MatchString(d.TranslationID) || isDefaultTranslation(d.TranslationID))) || len(d.TranslationDescription) > 8000 || strings.ContainsRune(d.TranslationDescription, 0) {
+		return errors.New("Enter valid prototype translation settings.")
+	}
 	if d.PreviewMode != "" && d.PreviewMode != "auto" && d.PreviewMode != "command" && d.PreviewMode != "none" {
 		return errors.New("Choose automatic, command, or no browser preview.")
 	}
@@ -146,6 +164,10 @@ func savePreviewDefinitions(project string, defs []previewDefinition) error {
 	if len(data) > 64*1024 {
 		return errors.New("Preview settings are too large.")
 	}
+	return writePreviewSettings(project, "previews.json", data)
+}
+
+func writePreviewSettings(project, name string, data []byte) error {
 	root, err := os.OpenRoot(project)
 	if err != nil {
 		return err
@@ -154,17 +176,34 @@ func savePreviewDefinitions(project string, defs []previewDefinition) error {
 	if err := root.Mkdir(".glowbom", 0755); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	// A rooted write cannot follow a settings symlink outside the project.
-	f, err := root.OpenFile(".glowbom/previews.json", os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	folder, err := root.OpenRoot(".glowbom")
 	if err != nil {
 		return err
 	}
-	_, err = f.Write(data)
-	closeErr := f.Close()
+	defer folder.Close()
+	if info, err := folder.Lstat(name); err == nil && !info.Mode().IsRegular() {
+		return errors.New("The project's stack settings must be a regular file.")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	temporary := ".stack-settings-" + randomUUIDString()
+	file, err := folder.OpenFile(temporary, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
-	return closeErr
+	defer folder.Remove(temporary)
+	_, err = file.Write(data)
+	if err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return folder.Rename(temporary, name)
 }
 
 type projectPreviewManager struct {
@@ -175,6 +214,7 @@ type projectPreviewManager struct {
 }
 
 type previewSession struct {
+	workerBin  string
 	mu         sync.Mutex
 	view       previewTarget
 	cancel     context.CancelFunc
@@ -201,7 +241,7 @@ func inspectPreviewTarget(project, target string) previewTarget {
 }
 
 func inspectPreviewDefinition(project string, d previewDefinition) previewTarget {
-	v := previewTarget{Target: d.ID, Name: d.Name, Directory: d.Directory, Command: d.Command, Description: d.Description, Preset: d.Preset, PreviewMode: d.PreviewMode, PreviewNotes: d.PreviewNotes, Status: "stopped"}
+	v := previewTarget{TranslationID: d.TranslationID, TranslationDescription: d.TranslationDescription, Target: d.ID, Name: d.Name, Directory: d.Directory, Command: d.Command, Description: d.Description, Preset: d.Preset, PreviewMode: d.PreviewMode, PreviewNotes: d.PreviewNotes, Status: "stopped"}
 	dir, err := filepath.EvalSymlinks(filepath.Join(project, d.Directory))
 	if err != nil || !isPathWithin(project, dir) || !directoryExists(dir) {
 		v.Reason = "No " + d.Directory + " folder is available inside this project."
@@ -210,6 +250,18 @@ func inspectPreviewDefinition(project string, d previewDefinition) previewTarget
 	v.directory = dir
 	_, v.CanOpenTerminal = stackTerminalCommand(dir)
 	_, v.CanOpenFolder = folderOpenLaunchCommand()
+	// Imported HTML opens automatically. Bundled package metadata must never
+	// turn that action into executing a program from the uploaded archive.
+	if d.ID == "prototype" && d.Directory == "prototype" && projectImportHasStaticPrototype(project) {
+		if index, err := filepath.EvalSymlinks(filepath.Join(dir, "index.html")); err == nil && isPathWithin(dir, index) {
+			if info, err := os.Stat(index); err == nil && info.Mode().IsRegular() {
+				v.Kind, v.Available, v.Command = "static", true, nil
+				return v
+			}
+		}
+		v.Reason = "The imported browser prototype is missing. Restore prototype/index.html to preview it."
+		return v
+	}
 	if d.PreviewMode == "none" {
 		v.Reason = "This stack runs in native tools or a terminal. It has no browser preview."
 		return v
@@ -275,11 +327,11 @@ func previewFrameworkCLI(project, dir, kind string) string {
 }
 
 // A detected app such as SwiftUI or Kotlin can be opened even when it is not a saved preview.
-func discoveredPreviewDefinition(project string, defs []previewDefinition, target string) *previewDefinition {
+func discoveredPreviewDefinition(project string, defs []previewDefinition, target string, removed ...removedProjectStack) *previewDefinition {
 	if target == "" {
 		return nil
 	}
-	apps, _, err := discoverProjectStacks(project, defs)
+	apps, _, err := discoverProjectStacks(project, defs, removed...)
 	if err != nil {
 		return nil
 	}
@@ -348,7 +400,7 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		return
 	}
-	if req.Action != "inspect" && req.Action != "start" && req.Action != "stop" && req.Action != "save" && req.Action != "remove" && req.Action != "terminal" && req.Action != "discover" && req.Action != "folder" && req.Action != "tools" && req.Action != "open" && req.Action != "browser" {
+	if req.Action != "inspect" && req.Action != "start" && req.Action != "stop" && req.Action != "save" && req.Action != "translation-settings" && req.Action != "remove" && req.Action != "terminal" && req.Action != "discover" && req.Action != "folder" && req.Action != "tools" && req.Action != "open" && req.Action != "browser" {
 		http.Error(w, "Unknown preview action", http.StatusBadRequest)
 		return
 	}
@@ -365,7 +417,8 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 			m.stopSession(s)
 		}
 	}
-	defs, err := readPreviewDefinitions(project)
+	state, err := readProjectStackRegistry(project)
+	defs := state.targets
 	if err != nil {
 		if req.Action == "stop" {
 			writeJSON(w, map[string]interface{}{"targets": []previewTarget{}})
@@ -375,7 +428,7 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if req.Action == "discover" {
-		apps, limited, err := discoverProjectStacks(project, defs)
+		apps, limited, err := discoverProjectStacks(project, defs, state.removed...)
 		if err != nil {
 			http.Error(w, "Could not inspect project folders.", http.StatusBadRequest)
 			return
@@ -383,14 +436,33 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 		writeJSON(w, map[string]interface{}{"apps": apps, "limited": limited})
 		return
 	}
-	if req.Action == "save" {
+	if req.Action == "save" || req.Action == "translation-settings" {
 		if req.Config == nil {
-			http.Error(w, "Missing preview settings", http.StatusBadRequest)
+			http.Error(w, "Missing stack settings", http.StatusBadRequest)
 			return
 		}
 		d := *req.Config
+		if req.Action == "translation-settings" {
+			d.ID = req.Target
+		}
 		if d.ID == "" {
 			d.ID = "custom-" + randomUUIDString()
+		}
+		index := slices.IndexFunc(defs, func(existing previewDefinition) bool { return existing.ID == d.ID })
+		if index >= 0 {
+			old := defs[index]
+			if req.Action == "translation-settings" {
+				old.Name, old.TranslationDescription = d.Name, d.TranslationDescription
+				d = old
+			} else {
+				d.TranslationID = old.TranslationID
+				if d.TranslationDescription == "" {
+					d.TranslationDescription = old.TranslationDescription
+				}
+			}
+		} else if req.Action == "translation-settings" || slices.Contains(state.removedIDs(), d.ID) {
+			http.Error(w, "This stack was removed. Reopen the project's stacks.", http.StatusConflict)
+			return
 		}
 		if err := validatePreviewDefinition(d); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -400,26 +472,46 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 			http.Error(w, "The prototype is already the HTML and CSS stack.", http.StatusBadRequest)
 			return
 		}
-		found := false
-		for i := range defs {
-			if defs[i].ID == d.ID {
-				defs[i] = d
-				found = true
-			}
-		}
-		if !found {
-			if len(defs) >= 22 {
-				http.Error(w, "Use at most 20 custom previews", http.StatusBadRequest)
-				return
-			}
-			defs = append(defs, d)
-		}
-		if err := savePreviewDefinitions(project, defs); err != nil {
-			http.Error(w, "Could not save preview settings", http.StatusBadRequest)
+		translationID := d.translationID()
+		if slices.Contains(state.removedIDs(), translationID) || slices.ContainsFunc(defs, func(other previewDefinition) bool {
+			return strings.HasPrefix(other.ID, "custom-") && other.ID != d.ID && other.translationID() == translationID
+		}) {
+			http.Error(w, "This translation belongs to another project stack.", http.StatusBadRequest)
 			return
 		}
-		if s := m.sessions[project+"/"+d.ID]; s != nil {
-			m.stopSession(s)
+		if index < 0 && d.Preset != "" && slices.ContainsFunc(defs, func(other previewDefinition) bool {
+			return d.Preset == other.Preset && filepath.Clean(d.Directory) == filepath.Clean(other.Directory)
+		}) {
+			http.Error(w, "This stack was already added to that folder. Reopen Add stack to see the latest choices.", http.StatusConflict)
+			return
+		}
+
+		stored := slices.IndexFunc(state.saved, func(existing previewDefinition) bool { return existing.ID == d.ID })
+		changed := stored < 0 || !reflect.DeepEqual(state.saved[stored], d)
+		if stored >= 0 {
+			state.saved[stored] = d
+		} else {
+			if len(state.saved) >= 22 || (index < 0 && len(defs) >= 22) {
+				http.Error(w, "Use at most 20 custom stacks", http.StatusBadRequest)
+				return
+			}
+			state.saved = append(state.saved, d)
+		}
+		if changed {
+			if err := savePreviewDefinitions(project, state.saved); err != nil {
+				http.Error(w, "Could not save stack settings", http.StatusBadRequest)
+				return
+			}
+		}
+		if index >= 0 {
+			defs[index] = d
+		} else {
+			defs = append(defs, d)
+		}
+		if req.Action == "save" && changed {
+			if session := m.sessions[project+"/"+d.ID]; session != nil {
+				m.stopSession(session)
+			}
 		}
 	}
 	var selected *previewDefinition
@@ -429,9 +521,9 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if selected == nil && (req.Action == "tools" || req.Action == "open" || req.Action == "folder" || req.Action == "terminal") {
-		selected = discoveredPreviewDefinition(project, defs, req.Target)
+		selected = discoveredPreviewDefinition(project, defs, req.Target, state.removed...)
 	}
-	if req.Action != "inspect" && req.Action != "save" && req.Action != "stop" && selected == nil {
+	if req.Action != "inspect" && req.Action != "save" && req.Action != "translation-settings" && req.Action != "stop" && !(req.Action == "remove" && slices.Contains(state.removedIDs(), req.Target)) && selected == nil {
 		http.Error(w, "Preview target not found", http.StatusBadRequest)
 		return
 	}
@@ -492,23 +584,25 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if req.Action == "remove" {
-		if s := m.sessions[key]; s != nil && (req.ID == "" || s.snapshot().ID == req.ID) {
-			m.stopSession(s)
-		}
-	}
-	if req.Action == "remove" {
-		var remaining []previewDefinition
-		for _, d := range defs {
-			if d.ID != req.Target {
-				remaining = append(remaining, d)
-			}
-		}
-		if err := savePreviewDefinitions(project, remaining); err != nil {
-			http.Error(w, "Could not save preview settings", http.StatusBadRequest)
+	if req.Action == "remove" && selected != nil {
+		state.removed = append(state.removed, removedProjectStack{ID: selected.ID, TranslationID: selected.translationID(), Directory: selected.Directory})
+		// Record removal first. A retry after an interrupted definitions write
+		// still sees the target as removed and leaves existing source untouched.
+		if err := state.saveRemoved(project); err != nil {
+			http.Error(w, "Could not remove this stack", http.StatusBadRequest)
 			return
 		}
-		defs = remaining
+		if session := m.sessions[key]; session != nil {
+			m.stopSession(session)
+		}
+		defs = slices.DeleteFunc(defs, func(d previewDefinition) bool { return d.ID == req.Target })
+	}
+	if req.Action == "remove" && slices.ContainsFunc(state.saved, func(d previewDefinition) bool { return d.ID == req.Target }) {
+		state.saved = slices.DeleteFunc(state.saved, func(d previewDefinition) bool { return d.ID == req.Target })
+		if err := savePreviewDefinitions(project, state.saved); err != nil {
+			http.Error(w, "Could not finish removing the stack. Retry removal.", http.StatusBadRequest)
+			return
+		}
 	}
 	if req.Action == "start" {
 		v := inspectPreviewDefinition(project, *selected)
@@ -564,7 +658,7 @@ func (m *projectPreviewManager) ServeHTTP(w http.ResponseWriter, r *http.Request
 		}
 		views = append(views, v)
 	}
-	writeJSON(w, map[string]interface{}{"targets": views, "stackInstructionsSupported": true, "stackCatalogSupported": true})
+	writeJSON(w, map[string]interface{}{"targets": views, "removedStackIds": state.removedIDs(), "stackInstructionsSupported": true, "stackCatalogSupported": true})
 }
 
 func (m *projectPreviewManager) Close() {
@@ -722,22 +816,93 @@ func startProjectPreview(project string, v previewTarget) (*previewSession, erro
 		return s, nil
 	}
 	executable := "bun"
-	if v.Kind == "custom" {
+	switch v.Kind {
+	case "next":
+		executable = "node"
+	case "custom":
 		executable = v.Command[0]
 	}
 	if strings.HasPrefix(executable, ".") {
 		executable = filepath.Join(v.directory, executable)
 	}
-	bun, err := exec.LookPath(executable)
+	runtimePath, err := exec.LookPath(executable)
+	useBunWorkers := v.Kind == "next" && err != nil
+	if useBunWorkers {
+		runtimePath, err = exec.LookPath("bun")
+	}
 	if err != nil {
 		cancel()
+		if v.Kind == "next" {
+			return nil, errors.New("Install Node.js or Bun, restart Glowbom, and try the Next.js preview again.")
+		}
 		return nil, fmt.Errorf("%s was not found. Install it and restart Glowbom OSS", filepath.Base(executable))
+	}
+	var installer string
+	if v.NeedsInstall {
+		installer, err = exec.LookPath("bun")
+		if err != nil {
+			cancel()
+			return nil, errors.New("Bun is required to install this project's dependencies. Install Bun, restart Glowbom, and try the preview again.")
+		}
 	}
 	go func() {
 		defer close(s.done)
-		s.runFramework(ctx, project, bun)
+		if useBunWorkers {
+			directory, err := previewNodeAlias(runtimePath)
+			if err != nil {
+				s.fail(errors.New("Could not prepare the bundled runtime for Next.js. Install Node.js, restart Glowbom, and retry the preview."))
+				return
+			}
+			defer os.RemoveAll(directory)
+			s.workerBin = directory
+		}
+		s.runFramework(ctx, project, runtimePath, installer)
 	}()
 	return s, nil
+}
+
+// Turbopack starts its CSS workers by the executable name "node". Provide that
+// name on Bun-only installations without forwarding Bun flags to the workers.
+func previewNodeAlias(bun string) (string, error) {
+	source, err := filepath.EvalSymlinks(bun)
+	if err != nil {
+		return "", err
+	}
+	directory, err := os.MkdirTemp("", "glowbom-next-runtime-")
+	if err != nil {
+		return "", err
+	}
+	name := "node"
+	if runtime.GOOS == "windows" {
+		name = "node.exe"
+	}
+	target := filepath.Join(directory, name)
+	if err := os.Symlink(source, target); err == nil {
+		return directory, nil
+	}
+	if err := os.Link(source, target); err == nil {
+		return directory, nil
+	}
+	// A Windows installation on another volume may support neither kind of link.
+	if err := copyPreviewRuntime(source, target); err != nil {
+		_ = os.RemoveAll(directory)
+		return "", err
+	}
+	return directory, nil
+}
+
+func copyPreviewRuntime(source, target string) error {
+	input, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer input.Close()
+	output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(output, input)
+	return errors.Join(err, output.Close())
 }
 
 func previewProcessEnv() []string {
@@ -753,24 +918,27 @@ func previewProcessEnv() []string {
 	return append(env, "HOST=127.0.0.1", "BROWSER=none", "NO_COLOR=1", "NEXT_TELEMETRY_DISABLED=1")
 }
 
-func (s *previewSession) command(ctx context.Context, bun string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, bun, args...)
+func (s *previewSession) command(ctx context.Context, executable string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Dir = s.view.directory
 	cmd.Env = previewProcessEnv()
+	if s.workerBin != "" {
+		cmd.Env = append(cmd.Env, "PATH="+s.workerBin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	}
 	cmd.Stdout, cmd.Stderr = s, s
 	cmd.WaitDelay = 2 * time.Second
 	configurePreviewProcess(cmd)
 	return cmd
 }
 
-func (s *previewSession) runFramework(ctx context.Context, project, bun string) {
+func (s *previewSession) runFramework(ctx context.Context, project, runtimePath, installer string) {
 	v := s.snapshot()
 	if v.NeedsInstall {
 		s.mu.Lock()
 		s.view.Status = "installing"
 		s.mu.Unlock()
 		installCtx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-		cmd := s.command(installCtx, bun, "install")
+		cmd := s.command(installCtx, installer, "install")
 		err := cmd.Run()
 		stopPreviewProcess(cmd)
 		cancel()
@@ -794,18 +962,20 @@ func (s *previewSession) runFramework(ctx context.Context, project, bun string) 
 	}
 	port := listener.Addr().(*net.TCPAddr).Port
 	_ = listener.Close()
-	args := []string{"--bun", v.cli}
-	if v.Kind == "next" {
-		args = append(args, "dev", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port))
-	} else if v.Kind == "vite" {
-		args = append(args, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort")
-	} else {
+	var args []string
+	switch v.Kind {
+	case "next":
+		// Next passes its runtime flags to Node workers that compile assets.
+		args = []string{v.cli, "dev", "--hostname", "127.0.0.1", "--port", strconv.Itoa(port)}
+	case "vite":
+		args = []string{"--bun", v.cli, "--host", "127.0.0.1", "--port", strconv.Itoa(port), "--strictPort"}
+	default:
 		args = make([]string, 0, len(v.Command)-1)
 		for _, arg := range v.Command[1:] {
 			args = append(args, strings.NewReplacer("{host}", "127.0.0.1", "{port}", strconv.Itoa(port)).Replace(arg))
 		}
 	}
-	cmd := s.command(ctx, bun, args...)
+	cmd := s.command(ctx, runtimePath, args...)
 	cmd.Env = append(cmd.Env, "PORT="+strconv.Itoa(port))
 	if err := cmd.Start(); err != nil {
 		s.fail(err)

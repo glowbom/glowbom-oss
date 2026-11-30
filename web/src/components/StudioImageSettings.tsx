@@ -15,6 +15,7 @@ export function StudioImageSettings({ options, onChange, sources = studioImageSo
   const estimate = studioImageEstimate(options, hasReference, sources);
   const chatGPTSubscription = options.sourceId === 'openai-subscription';
   const connectionStatus = loading ? 'Checking image providers…'
+    : !source ? 'This image source is unavailable. Choose another provider. Your prompt is kept.'
     : chatGPTSubscription ? source?.connected ? 'ChatGPT sign-in found. Access is checked when you generate.' : 'Sign in to ChatGPT in OpenCode or Codex, then check again.'
     : source?.connected || keySettings?.ready ? 'Provider ready.'
     : studioProviderKeySource(options.sourceId) ? 'Enter an API key or save one to create an image.' : 'Connect this account, then refresh.';
@@ -23,7 +24,7 @@ export function StudioImageSettings({ options, onChange, sources = studioImageSo
     <div className="studio-image-option-grid">
       {!hideProvider && <label>Provider<select value={options.sourceId} disabled={disabled || loading} onChange={(event) => update({ sourceId: event.target.value, modelId: '', resolution: '', quality: '' })}>
         {!options.sourceId && <option value="">{loading ? 'Checking providers…' : 'Choose an image provider'}</option>}
-        {!!options.sourceId && !source && <option value={options.sourceId}>{options.sourceId} (unavailable)</option>}
+        {!!options.sourceId && !source && <option value={options.sourceId} disabled>{options.sourceId} (unavailable)</option>}
         {sources.map((candidate) => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
       </select></label>}
       <label>Model<select value={options.modelId} disabled={disabled || loading || !source} onChange={(event) => update({ modelId: event.target.value })}>

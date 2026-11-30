@@ -12,7 +12,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -257,6 +259,112 @@ func TestPreviewDoesNotInheritBackendCredentials(t *testing.T) {
 	}
 	if !strings.Contains(env, "HOST=127.0.0.1") {
 		t.Fatal("missing loopback host")
+	}
+}
+
+// Exercise a system Node installation, Desktop's bundled Bun alone, and an
+// approved first install that uses Bun even when Node starts the preview.
+func TestNextPreviewStartsWorkerWithoutBunFlags(t *testing.T) {
+	for _, mode := range []string{"node", "bun", "install"} {
+		t.Run(mode, func(t *testing.T) {
+			bin := t.TempDir()
+			executables := []string{mode}
+			if mode == "install" {
+				executables = []string{"node", "bun"}
+			}
+			for _, name := range executables {
+				executable, err := exec.LookPath(name)
+				if err != nil {
+					t.Skipf("%s is unavailable for the worker integration test", name)
+				}
+				filename := name
+				if runtime.GOOS == "windows" {
+					filename += ".exe"
+				}
+				link := filepath.Join(bin, filename)
+				if err := os.Symlink(executable, link); err != nil {
+					if err := copyPreviewRuntime(executable, link); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			t.Setenv("PATH", bin)
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("NODE_OPTIONS", "--bun")
+			project, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			packagePath := "web/node_modules/next"
+			if mode == "install" {
+				packagePath = "web/fixture-next"
+				previewFixture(t, project, "web/package.json", `{"dependencies":{"next":"file:./fixture-next"}}`)
+				previewFixture(t, project, packagePath+"/package.json", `{"name":"next","version":"16.4.6"}`)
+			} else {
+				previewFixture(t, project, "web/package.json", `{"dependencies":{"next":"16.4.6"}}`)
+			}
+			previewFixture(t, project, packagePath+"/dist/bin/next", `#!/usr/bin/env node
+const {execFileSync} = require("node:child_process");
+const http = require("node:http");
+const flags = process.execArgv.join(" ");
+if (flags.includes("--bun")) throw new Error("Bun flags leaked into the worker");
+const worker = execFileSync("node", ["-e", "process.stdout.write('ready')"], {
+  env: {...process.env, NODE_OPTIONS: flags}, encoding: "utf8"
+});
+const [, , command, hostFlag, host, portFlag, port] = process.argv;
+if (command !== "dev" || hostFlag !== "--hostname" || host !== "127.0.0.1" || portFlag !== "--port") {
+  throw new Error("unexpected framework arguments");
+}
+const bin = process.env.PATH.split(require("node:path").delimiter)[0];
+http.createServer((req, res) => res.end(JSON.stringify({worker, bin}))).listen(Number(port), host);
+`)
+			manager := newProjectPreviewManager()
+			defer manager.Close()
+			if mode == "install" {
+				if _, code := previewCall(t, manager, previewRequest{Path: project, Target: "web", Action: "start"}); code != http.StatusBadRequest {
+					t.Fatal("dependencies installed before approval")
+				}
+			}
+			if _, code := previewCall(t, manager, previewRequest{Path: project, Target: "web", Action: "start", Install: mode == "install"}); code != http.StatusOK {
+				t.Fatalf("could not start preview: %d", code)
+			}
+			view := waitForPreviewTarget(t, manager, project, "web", "running")
+			client := http.Client{Timeout: time.Second}
+			response, err := client.Get(view.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var result struct{ Worker, Bin string }
+			if err := json.NewDecoder(response.Body).Decode(&result); err != nil || response.StatusCode != http.StatusOK || result.Worker != "ready" {
+				t.Fatalf("Next worker failed: %d %+v %v", response.StatusCode, result, err)
+			}
+			if path := os.Getenv("PATH"); path != bin {
+				t.Fatalf("preview changed parent PATH: %s", path)
+			}
+			if _, code := previewCall(t, manager, previewRequest{Path: project, Target: "web", Action: "stop", ID: view.ID}); code != http.StatusOK {
+				t.Fatalf("stop returned %d", code)
+			}
+			if mode == "bun" {
+				if !strings.HasPrefix(filepath.Base(result.Bin), "glowbom-next-runtime-") {
+					t.Fatalf("worker did not receive a private runtime: %s", result.Bin)
+				}
+				if _, err := os.Stat(result.Bin); !os.IsNotExist(err) {
+					t.Fatal("temporary runtime survived stopping the preview", err)
+				}
+			} else if result.Bin != bin {
+				t.Fatal("native Node preview changed its PATH")
+			}
+		})
+	}
+}
+
+func TestNextPreviewExplainsMissingRuntime(t *testing.T) {
+	t.Setenv("PATH", t.TempDir())
+	project := t.TempDir()
+	_, err := startProjectPreview(project, previewTarget{Kind: "next", directory: project})
+	if err == nil || !strings.Contains(err.Error(), "Install Node.js or Bun") {
+		t.Fatalf("missing runtime: %v", err)
 	}
 }
 

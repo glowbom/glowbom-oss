@@ -431,6 +431,10 @@ func (s *companionSession) preview(w http.ResponseWriter, r *http.Request, proje
 			http.Error(w, "Choose Start, Stop, or Open on Desktop for a project preview.", http.StatusBadRequest)
 			return
 		}
+		if s.currentProject != nil && input.Action == "browser" {
+			http.Error(w, "Open the web preview on the connected phone.", http.StatusBadRequest)
+			return
+		}
 		request.Target, request.Action, request.Install, request.ID = input.Target, input.Action, input.Install, input.ID
 	} else if r.Method != http.MethodGet {
 		http.Error(w, "Method not allowed.", http.StatusMethodNotAllowed)

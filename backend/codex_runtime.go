@@ -542,11 +542,15 @@ func codexChatModels(ctx context.Context) ([]chatModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	connected, err := p.connected(ctx)
+	connected, connectionType, err := p.connection(ctx)
 	if err != nil || !connected {
 		return nil, err
 	}
-	return p.models(ctx)
+	models, err := p.models(ctx)
+	for i := range models {
+		models[i].Connection = modelConnection(models[i].ID, connectionType)
+	}
+	return models, err
 }
 
 func (p *codexProcess) models(ctx context.Context) ([]chatModel, error) {
@@ -605,6 +609,7 @@ func (p *codexProcess) models(ctx context.Context) ([]chatModel, error) {
 			models = append(models, chatModel{
 				ID: "codex/" + id, Name: name, Provider: "Codex", Images: images, Build: true,
 				ReasoningEfforts: efforts, DefaultReasoningEffort: defaultEffort, IsDefault: model.IsDefault,
+				Connection: modelConnection("codex/"+id, ""),
 			})
 		}
 		if catalog.NextCursor == "" || catalog.NextCursor == cursor {
@@ -657,14 +662,30 @@ func (p *codexProcess) validateReasoningEffort(ctx context.Context, modelID, eff
 }
 
 func (p *codexProcess) connected(ctx context.Context) (bool, error) {
+	connected, _, err := p.connection(ctx)
+	return connected, err
+}
+
+func (p *codexProcess) connection(ctx context.Context) (bool, string, error) {
 	var account struct {
 		Account            json.RawMessage `json:"account"`
 		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
 	}
 	if err := p.call(ctx, "account/read", map[string]bool{"refreshToken": false}, &account); err != nil {
-		return false, err
+		return false, "", err
 	}
-	return (len(account.Account) > 0 && string(account.Account) != "null") || !account.RequiresOpenAIAuth, nil
+	var metadata struct {
+		Type string `json:"type"`
+	}
+	_ = json.Unmarshal(account.Account, &metadata)
+	connectionType := ""
+	switch metadata.Type {
+	case "chatgpt":
+		connectionType = "account"
+	case "apiKey":
+		connectionType = "api-key"
+	}
+	return (len(account.Account) > 0 && string(account.Account) != "null") || !account.RequiresOpenAIAuth, connectionType, nil
 }
 
 type codexStatus struct {

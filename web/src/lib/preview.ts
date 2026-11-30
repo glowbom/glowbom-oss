@@ -1,4 +1,10 @@
 import { withServerAuthHeaders } from './server-auth';
+import type { OpenCodeProjectEnvelope } from '../types/opencode';
+
+export function projectPreviewPath(folder: OpenCodeProjectEnvelope | null): string {
+  if (!folder?.project || folder.project.kind === 'existing') return '';
+  return folder.path || '';
+}
 
 export interface PreviewDefinition {
   id: string;

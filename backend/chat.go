@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -27,17 +26,18 @@ const (
 )
 
 type chatModel struct {
-	ID                     string   `json:"id"`
-	Name                   string   `json:"name"`
-	Provider               string   `json:"provider"`
-	Images                 bool     `json:"images"`
-	LowEffort              bool     `json:"lowEffort,omitempty"`
-	Build                  bool     `json:"build"`
-	ReasoningEfforts       []string `json:"reasoningEfforts,omitempty"`
-	DefaultReasoningEffort string   `json:"defaultReasoningEffort,omitempty"`
-	IsDefault              bool     `json:"isDefault,omitempty"`
-	Free                   *bool    `json:"free,omitempty"`
-	RecommendedRank        *int     `json:"recommendedRank,omitempty"`
+	ID                     string               `json:"id"`
+	Name                   string               `json:"name"`
+	Provider               string               `json:"provider"`
+	Images                 bool                 `json:"images"`
+	LowEffort              bool                 `json:"lowEffort,omitempty"`
+	Build                  bool                 `json:"build"`
+	ReasoningEfforts       []string             `json:"reasoningEfforts,omitempty"`
+	DefaultReasoningEffort string               `json:"defaultReasoningEffort,omitempty"`
+	IsDefault              bool                 `json:"isDefault,omitempty"`
+	Free                   *bool                `json:"free,omitempty"`
+	RecommendedRank        *int                 `json:"recommendedRank,omitempty"`
+	Connection             *chatModelConnection `json:"connection,omitempty"`
 }
 type chatMessage struct {
 	Role          string     `json:"role"`
@@ -278,7 +278,12 @@ func (s *chatService) json(ctx context.Context, method, path string, body, resul
 		_, err = io.Copy(io.Discard, resp.Body)
 		return err
 	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(result)
+	limit := int64(8 << 20)
+	if path == "/provider" {
+		// OpenCode V1 includes every installed and unconnected provider in this response.
+		limit = 64 << 20
+	}
+	return json.NewDecoder(io.LimitReader(resp.Body, limit)).Decode(result)
 }
 func (s *chatService) models(ctx context.Context) ([]chatModel, error) {
 	var catalog struct {
@@ -317,6 +322,7 @@ func (s *chatService) models(ctx context.Context) ([]chatModel, error) {
 		if !connected[provider.ID] {
 			continue
 		}
+		providerName := openCodeProviderDisplayName(provider.ID, provider.Name)
 		for id, m := range provider.Models {
 			if m.Status == "deprecated" {
 				continue
@@ -340,7 +346,7 @@ func (s *chatService) models(ctx context.Context) ([]chatModel, error) {
 			if id == "maternion/mimo-v2.6:9b" {
 				build = false
 			}
-			models = append(models, chatModel{ID: provider.ID + "/" + id, Name: name, Provider: provider.Name, Images: images, LowEffort: lowEffort, Build: build})
+			models = append(models, chatModel{ID: provider.ID + "/" + id, Name: name, Provider: providerName, Images: images, LowEffort: lowEffort, Build: build, Connection: modelConnection(provider.ID+"/"+id, "")})
 		}
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
@@ -362,17 +368,18 @@ func (s *chatService) modelsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	models, err := s.connectedModels(ctx)
+	models, openCodeNotice, err := s.connectedModels(ctx)
 	if err != nil {
 		http.Error(w, chatFailureMessage(err, ""), 502)
 		return
 	}
-	writeJSON(w, map[string]any{"models": s.annotateExperientialModels(ctx, models)})
+	s.annotateModelConnections(ctx, models)
+	writeJSON(w, map[string]any{"models": s.annotateExperientialModels(ctx, models), "openCodeNotice": openCodeNotice})
 }
 
 // Each runtime contributes independently. A missing OpenCode installation must
 // not hide a connected Codex, Cursor, or Claude Code account.
-func (s *chatService) connectedModels(ctx context.Context) ([]chatModel, error) {
+func (s *chatService) connectedModels(ctx context.Context) ([]chatModel, string, error) {
 	acpModels := listACPModels()
 	type result struct {
 		models []chatModel
@@ -390,36 +397,45 @@ func (s *chatService) connectedModels(ctx context.Context) ([]chatModel, error) 
 	if err == nil {
 		models, err = s.models(ctx)
 	}
+	openCodeNotice := "OpenCode has no connected build models. Connect a provider in OpenCode, then refresh."
 	if err != nil {
+		openCodeNotice = "Could not load OpenCode models. Check the OpenCode connection in Settings, then refresh."
 		models = listCursorModels(ctx)
+	} else {
+		for _, model := range models {
+			if driver, _ := companionBuildDriver(model.ID); driver == "opencode" && model.Build {
+				openCodeNotice = ""
+				break
+			}
+		}
 	}
 	var extra result
 	select {
 	case extra = <-codex:
 	case <-ctx.Done():
-		if len(acpModels) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return append(models, acpModels...), nil
+		if len(models)+len(acpModels) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return append(models, acpModels...), openCodeNotice, nil
 		}
-		return nil, ctx.Err()
+		return nil, openCodeNotice, ctx.Err()
 	}
 	select {
 	case options := <-claudeCode:
 		models = append(models, options...)
 	case <-ctx.Done():
-		if len(acpModels) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return append(append(models, extra.models...), acpModels...), nil
+		if len(models)+len(extra.models)+len(acpModels) > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return append(append(models, extra.models...), acpModels...), openCodeNotice, nil
 		}
-		return nil, ctx.Err()
+		return nil, openCodeNotice, ctx.Err()
 	}
 	models = append(models, extra.models...)
 	models = append(models, acpModels...)
 	if len(models) > 0 {
-		return models, nil
+		return models, openCodeNotice, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, openCodeNotice, err
 	}
-	return models, nil
+	return models, openCodeNotice, nil
 }
 
 func chatProjectRoot(path string) (string, error) {
@@ -610,6 +626,7 @@ func (s *chatService) streamHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Method not allowed", 405)
 		return
 	}
+	r = r.WithContext(captureModelSelection(r.Context()))
 	var req chatRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<20)).Decode(&req); err != nil {
 		http.Error(w, "Invalid chat request", 400)
@@ -660,13 +677,20 @@ func (s *chatService) streamHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		prototype, err := readChatProjectFile(root, "prototype/index.html", maxChatResultBytes)
-		if err != nil {
-			http.Error(w, err.Error(), 400)
+		var descriptor GlowbomProject
+		if err := json.Unmarshal([]byte(manifest), &descriptor); err != nil {
+			http.Error(w, "Could not read the project descriptor.", http.StatusBadRequest)
 			return
 		}
-		previousPrototype = prototype
-		contextText = "Selected project metadata:\n" + manifest + "\nCurrent prototype (reference content):\n" + prototype
+		contextText = "Selected project metadata:\n" + manifest
+		if req.Mode != "chat" || descriptor.Kind != existingFolderProjectKind {
+			previousPrototype, err = readChatProjectFile(root, "prototype/index.html", maxChatResultBytes)
+			if err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			contextText += "\nCurrent prototype (reference content):\n" + previousPrototype
+		}
 	}
 	if (req.Mode == "prototype" || req.Mode == "translation") && root == "" {
 		http.Error(w, "Choose a project folder before generating.", 400)
@@ -681,7 +705,7 @@ func (s *chatService) streamHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if req.Mode == "translation" {
-		if _, err := extractPrototypeHTML(previousPrototype); err != nil {
+		if !isCompleteTranslationSource(previousPrototype) {
 			http.Error(w, "Build a complete HTML prototype before translating it.", 400)
 			return
 		}
@@ -874,11 +898,9 @@ func (s *chatService) streamHandler(w http.ResponseWriter, r *http.Request) {
 		if err == nil && prototypeRecord != "" {
 			emit(map[string]any{"status": "Writing the story and drawing the sketch"})
 			drawContext, stopDrawing := context.WithTimeout(r.Context(), bookGenerationTimeout)
-			_, _, drawErr := drawProjectBookVisual(drawContext, root, prototypeBookSource(prototypeRecord), "", "")
+			// Missing Book content can be retried in the Book without marking the saved prototype as a problem.
+			_, _, _ = drawProjectBookVisual(drawContext, root, prototypeBookSource(prototypeRecord), "", "")
 			stopDrawing()
-			if drawErr != nil {
-				warnings = append(warnings, "The prototype was saved, but its visual sketch could not be drawn. Open Project Book to retry.")
-			}
 		}
 	}
 	var translation *chatTranslation
@@ -992,8 +1014,7 @@ func (s *chatService) complete(ctx context.Context, model, system string, parts 
 	eventCh := make(chan json.RawMessage, 32)
 	go func() {
 		defer close(eventCh)
-		scan := bufio.NewScanner(events.Body)
-		scan.Buffer(make([]byte, 4096), 2<<20)
+		scan := newOpenCodeEventLines(events.Body)
 		for scan.Scan() {
 			line := scan.Text()
 			if strings.HasPrefix(line, "data:") {
@@ -1083,6 +1104,7 @@ func (s *chatService) complete(ctx context.Context, model, system string, parts 
 		case raw, ok := <-eventCh:
 			if !ok {
 				eventCh = nil
+				progress("Waiting for complete response", "")
 				continue
 			}
 			var event struct {
@@ -1451,6 +1473,14 @@ func (s *chatService) historyHandler(w http.ResponseWriter, r *http.Request) {
 	if len(data) > maxChatHistoryBytes {
 		http.Error(w, "This conversation is too large to save. Start a new chat.", http.StatusRequestEntityTooLarge)
 		return
+	}
+	if len(req.Messages) == 0 {
+		// Opening a folder may autosave an empty conversation before the first turn.
+		if _, err := os.Lstat(filepath.Join(root, ".glowbom", "chat.json")); errors.Is(err, os.ErrNotExist) {
+			delete(sharedChatHistory.protected, root)
+			writeJSON(w, map[string]bool{"success": true})
+			return
+		}
 	}
 	dir, err := chatWriteDirectory(root, ".glowbom")
 	if err != nil {

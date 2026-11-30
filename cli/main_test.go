@@ -29,6 +29,12 @@ func TestSearchGlowbomRootFindsParentCheckout(t *testing.T) {
 			t.Fatalf("create %s: %v", name, err)
 		}
 	}
+	if got, ok := searchGlowbomRoot(root); ok {
+		t.Fatalf("ordinary software project mistaken for a Glowbom installation: %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(root, "backend", "opencode_driver.go"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
 
 	got, ok := searchGlowbomRoot(filepath.Join(root, "nested", "child"))
 	if !ok {
@@ -36,6 +42,35 @@ func TestSearchGlowbomRootFindsParentCheckout(t *testing.T) {
 	}
 	if got != root {
 		t.Fatalf("searchGlowbomRoot = %q, want %q", got, root)
+	}
+}
+
+func TestInstalledCommandResolvesRuntimeBehindLink(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "bin")
+	release := filepath.Join(root, "runtime with spaces", "release")
+	for _, directory := range []string{bin, filepath.Join(release, "backend"), filepath.Join(release, "web")} {
+		if err := os.MkdirAll(directory, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(release, "backend", "opencode_driver.go"), nil, 0644); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(release, "glowbom")
+	if err := os.WriteFile(binary, nil, 0755); err != nil {
+		t.Fatal(err)
+	}
+	command := filepath.Join(bin, "glowbom")
+	if err := os.Symlink(binary, command); err != nil {
+		t.Skipf("symbolic links unavailable: %v", err)
+	}
+	want, err := filepath.EvalSymlinks(release)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := installedGlowbomRoot(command); !ok || got != want {
+		t.Fatalf("installed command found %q, want %q", got, want)
 	}
 }
 

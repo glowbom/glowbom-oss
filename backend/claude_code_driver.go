@@ -39,6 +39,11 @@ func claudeCodeExecutable() (string, error) {
 }
 
 func claudeCodeAuthenticated(ctx context.Context, binary string) (bool, error) {
+	connected, _, err := claudeCodeConnection(ctx, binary)
+	return connected, err
+}
+
+func claudeCodeConnection(ctx context.Context, binary string) (bool, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "auth", "status", "--json")
@@ -50,15 +55,25 @@ func claudeCodeAuthenticated(ctx context.Context, binary string) (bool, error) {
 	// Signed out is reported as JSON with exit code 1, so read that answer before treating the exit as a
 	// failure. "Signed in" counts only from a run that succeeded.
 	var status struct {
-		LoggedIn *bool `json:"loggedIn"`
+		LoggedIn   *bool  `json:"loggedIn"`
+		AuthMethod string `json:"authMethod"`
 	}
 	if err := json.Unmarshal(output.Bytes(), &status); err == nil && status.LoggedIn != nil && (!*status.LoggedIn || runErr == nil) {
-		return *status.LoggedIn, nil
+		connectionType := ""
+		if *status.LoggedIn {
+			switch status.AuthMethod {
+			case "claude.ai", "oauth_token":
+				connectionType = "account"
+			case "api_key", "api_key_helper":
+				connectionType = "api-key"
+			}
+		}
+		return *status.LoggedIn, connectionType, nil
 	}
 	if runErr != nil {
-		return false, errors.New("Claude Code login check failed. Run claude auth login and claude auth status, then refresh.")
+		return false, "", errors.New("Claude Code login check failed. Run claude auth login and claude auth status, then refresh.")
 	}
-	return false, errors.New("Could not read Claude Code login status. Update Claude Code and refresh.")
+	return false, "", errors.New("Could not read Claude Code login status. Update Claude Code and refresh.")
 }
 
 func claudeCodeHealthHandler(w http.ResponseWriter, r *http.Request) {
@@ -84,16 +99,21 @@ func listClaudeCodeModels(ctx context.Context) []chatModel {
 	if err != nil {
 		return nil
 	}
-	if authenticated, err := claudeCodeAuthenticated(ctx, binary); err != nil || !authenticated {
+	authenticated, connectionType, err := claudeCodeConnection(ctx, binary)
+	if err != nil || !authenticated {
 		return nil
 	}
 	// The CLI has no model-list command. These are aliases, not verified account entitlements.
-	return []chatModel{
+	models := []chatModel{
 		{ID: "claude-code/default", Name: "Default", Provider: "Claude Code", Build: true},
 		{ID: "claude-code/sonnet", Name: "Sonnet", Provider: "Claude Code", Build: true},
 		{ID: "claude-code/opus", Name: "Opus", Provider: "Claude Code", Build: true},
 		{ID: "claude-code/haiku", Name: "Haiku", Provider: "Claude Code", Build: true},
 	}
+	for i := range models {
+		models[i].Connection = modelConnection(models[i].ID, connectionType)
+	}
+	return models
 }
 
 var claudeCodeSessionID = regexp.MustCompile(`^[A-Fa-f0-9]{8}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{4}-[A-Fa-f0-9]{12}$`)

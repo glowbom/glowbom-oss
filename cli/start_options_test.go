@@ -11,12 +11,12 @@ import (
 func TestStartOptionsDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("GLOWBOM_AGENT_PORT", "4571")
 	options, err := parseStartOptions(nil)
-	if err != nil || options.BackendPort != 4569 || options.WebPort != 4572 || options.AgentPort != 4571 || options.Instance != "oss" {
+	if err != nil || options.BackendPort != 4569 || options.WebPort != 4572 || options.AgentPort != 4571 || options.Instance != "oss" || options.InstallFolderPicker {
 		t.Fatalf("defaults = %+v, %v", options, err)
 	}
 	web := filepath.Join(t.TempDir(), "web with spaces")
-	options, err = parseStartOptions([]string{"project", "--web-dir", web, "--backend-port=4591", "--web-port", "4592", "--agent-port", "4593", "--instance=desktop-dev", "--no-browser", "--show-local-auth"})
-	if err != nil || options.WebDir != web || options.BackendPort != 4591 || options.WebPort != 4592 || options.AgentPort != 4593 || options.Instance != "desktop-dev" || options.ProjectPath != "project" || !options.NoBrowser || !options.ShowLocalAuth || !options.isolatedCredentials() {
+	options, err = parseStartOptions([]string{"project", "--web-dir", web, "--backend-port=4591", "--web-port", "4592", "--agent-port", "4593", "--instance=desktop-dev", "--no-browser", "--show-local-auth", "--install-folder-picker"})
+	if err != nil || options.WebDir != web || options.BackendPort != 4591 || options.WebPort != 4592 || options.AgentPort != 4593 || options.Instance != "desktop-dev" || options.ProjectPath != "project" || !options.NoBrowser || !options.ShowLocalAuth || !options.InstallFolderPicker || !options.isolatedCredentials() {
 		t.Fatalf("overrides = %+v, %v", options, err)
 	}
 	options, err = parseStartOptions([]string{"--", "-project"})

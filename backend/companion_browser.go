@@ -201,6 +201,9 @@ func (g *companionBrowserSession) current() bool {
 	if g.ctx.Err() != nil || g.owner.ctx.Err() != nil || !g.owner.now().Before(g.expires) || !g.owner.now().Before(g.owner.expires) {
 		return false
 	}
+	if current := g.owner.currentProject; current != nil && (g.project.ID != current.ID || !current.available()) {
+		return false
+	}
 	g.owner.previews.mu.Lock()
 	defer g.owner.previews.mu.Unlock()
 	runner := g.owner.previews.sessions[g.project.path+"/"+g.target]

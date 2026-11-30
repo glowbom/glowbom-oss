@@ -6,7 +6,7 @@ import { canonicalProjectPath } from '../lib/chat';
 import { streamConfirmedSse } from '../lib/sse';
 import { parseBuildStatusUpdate, type BuildStatusUpdate } from '../lib/build-status';
 import { normalizeMediaApproval } from '../lib/media-approval';
-import { agentPermissionResponses, normalizePermissionResponses } from '../lib/agent-permissions';
+import { agentPermissionResponses, normalizePermissionResponses, readCommandPrefix } from '../lib/agent-permissions';
 import { buildMediaApprovalResponse } from '../lib/build-media-approval';
 import { companionJobIsTerminal, RefineRunConnection } from '../lib/refine-run-connection';
 import type {
@@ -347,6 +347,7 @@ function normalizePermission(raw: unknown, fallbackSessionID: string): OpenCodeP
     toStringValue(record.session_id) ||
     fallbackSessionID;
 
+  const execPolicyAmendment = readCommandPrefix(record.execPolicyAmendment);
   return {
     id: toStringValue(record.id),
     sessionID,
@@ -354,7 +355,8 @@ function normalizePermission(raw: unknown, fallbackSessionID: string): OpenCodeP
     type: toStringValue(record.type),
     message: toStringValue(record.message),
     pattern: toStringValue(record.pattern),
-    availableResponses: normalizePermissionResponses(record.availableResponses, sessionID, toStringValue(record.id)),
+    availableResponses: normalizePermissionResponses(record.availableResponses, sessionID, toStringValue(record.id), execPolicyAmendment),
+    execPolicyAmendment,
     buildApprovalTool: toStringValue(record.buildApprovalTool) || undefined,
   };
 }
@@ -469,11 +471,19 @@ export function useRefineRun() {
     setPendingMediaApproval(current => current?.id && media.has(current.id) ? null : current);
   }, []);
 
-  const applyCompanionJob = useCallback((job: CompanionBuildJob): boolean => {
+  const applyCompanionJob = useCallback((job: CompanionBuildJob, switchObservedJob = false): boolean => {
     const id = validRunID(job.id);
     if (!id || job.kind === 'image') return false;
     let connection = connectionRef.current;
-    if (connection?.jobId && connection.jobId !== id) return false;
+    if (connection?.jobId && connection.jobId !== id) {
+      if (!switchObservedJob) return false;
+      connection.dispose();
+      connection = null;
+      resolvedDecisionIDsRef.current.clear();
+      setRunPermissionMode('ask');
+      setIsSubmittingInput(false);
+      setIsStopping(false);
+    }
     if (connection && !connection.jobId && currentProjectPathRef.current && canonicalProjectPath(currentProjectPathRef.current) !== canonicalProjectPath(job.projectPath)) return false;
     if (!connection) {
       connection = createConnection();
@@ -484,8 +494,13 @@ export function useRefineRun() {
     reconcileCompanionDecisions(job.resolvedDecisions || []);
     const terminal = companionJobIsTerminal(job);
     if (job.permissionMode === 'all' || job.permissionMode === 'ask') setRunPermissionMode(current => current === 'all' ? current : job.permissionMode!);
-    if (connection.connected && !terminal) return true;
+    if (connection.connected) {
+      // A snapshot only contains the tail of the output. Use it if the stream breaks.
+      if (terminal) connection.polledCompletion = job;
+      return true;
+    }
     if (connection.terminal && !terminal) return false;
+    if (connection.terminal && !connection.terminalStatus) return true;
 
     currentProjectPathRef.current = job.projectPath;
     currentDriverRef.current = job.agentDriver || 'opencode';
@@ -966,20 +981,29 @@ export function useRefineRun() {
         setIsConnected(false);
         setIsSteerable(false);
 
-        if (connection.accepted || isAbortError(requestError) || requestError instanceof TypeError) {
-          if (!connection.detached) setError(connection.accepted
-            ? 'The progress connection was interrupted. Desktop keeps building; reconnect to see its progress.'
-            : 'Could not confirm the build connection. Reconnect to Desktop and check its progress before starting another build.');
-        } else {
-          connection.complete();
-          setFinishedAt(Date.now());
-          flushPartialLine();
-          const message = toErrorMessage(requestError, 'Build failed.');
-          setStatus('failed');
-          setError(message);
-          setSummary(message);
-          appendLine(`❌ ${message}`);
+        if (connection.polledCompletion) {
+          applyCompanionJobRef.current(connection.polledCompletion);
+          return;
         }
+        if (connection.jobId) {
+          if (!connection.detached) setError('The progress connection was interrupted. Reconnect to see this build’s progress.');
+          return;
+        }
+        const uncertain = connection.accepted || isAbortError(requestError) || requestError instanceof TypeError;
+        const message = uncertain
+          ? 'Could not confirm the build. Check this project’s build history before trying again.'
+          : toErrorMessage(requestError, 'Build failed.');
+        connection.complete();
+        connection.dispose();
+        setFinishedAt(Date.now());
+        flushPartialLine();
+        setStatus('failed');
+        setPendingQuestion(null);
+        setPendingPermission(null);
+        setPendingMediaApproval(null);
+        setError(message);
+        setSummary(message);
+        appendLine(`❌ ${message}`);
       } finally {
         if (connectionRef.current === connection) {
           connection.connected = false;
@@ -1072,7 +1096,7 @@ export function useRefineRun() {
       setIsSubmittingInput(true);
       try {
         const result = await openCodeApi.respondToPermission(payload);
-        if (!result.ok) throw new Error('Desktop could not confirm this permission response.');
+        if (!result.ok) throw new Error('The agent could not confirm this permission response.');
         if (connectionRef.current !== connection) return false;
         resolvedDecisionIDsRef.current.add(`permission/${permission.id}`);
         if (response === 'all') setRunPermissionMode('all');

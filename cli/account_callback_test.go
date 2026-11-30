@@ -200,7 +200,7 @@ func TestDesktopLoginExchangesCallbackAndClosesListener(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer cancel()
-				err := client.login(ctx, noBrowser, false)
+				err := client.login(ctx, noBrowser, false, "")
 				<-browserFinished
 				if (err != nil) != failSave || exchanges.Load() != 1 || (completed.Load() == 1) == failSave {
 					t.Fatalf("unexpected login outcome: %v", err)
@@ -241,7 +241,7 @@ func TestDesktopLoginCancellationClosesListenerWithoutPolling(t *testing.T) {
 			<-openCtx.Done()
 			return openCtx.Err()
 		}}
-	if err := client.login(ctx, false, false); err == nil {
+	if err := client.login(ctx, false, false, ""); err == nil {
 		t.Fatal("canceled login succeeded")
 	}
 	address, _ := url.Parse(redirect)
@@ -266,5 +266,136 @@ func TestLoginCallbackCloseReleasesListenerBeforeServeBegins(t *testing.T) {
 	if err == nil {
 		_ = connection.Close()
 		t.Fatal("callback reservation remained open before Serve began")
+	}
+}
+
+func TestPrivateReviewLoginBindsBrowserAndPreservesAccountUntilApproval(t *testing.T) {
+	invite := "GBR-" + strings.Repeat("a", 43)
+	handoff := strings.Repeat("b", 43)
+	for _, tc := range []struct {
+		name, audience, label string
+		deny, omitProof       bool
+	}{
+		{"apple", "apple", "Apple Review", false, false},
+		{"yc", "yc", "YC Demo", false, false},
+		{"sfp", "sfp", "Solo Founders Program", false, false},
+		{"speedrun", "speedrun", "a16z Speedrun", false, false},
+		{"experiential", "experiential", "Experiential Labs", false, false},
+		{"denied", "yc", "", true, false},
+		{"old service", "", "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := testCredentials()
+			previous.UID = "previous"
+			store := &memoryAccountStore{}
+			_ = store.Save(previous)
+			starts := make(chan map[string]string, 1)
+			var output bytes.Buffer
+			var exchanges atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+					t.Error(err)
+				}
+				if body["action"] != "start" && body["reviewCode"] != "" {
+					t.Error("private invite was sent after start")
+				}
+				switch body["action"] {
+				case "start":
+					if body["mode"] != "callback" || body["reviewCode"] != invite {
+						t.Error("did not start private callback")
+					}
+					starts <- body
+					reply := map[string]any{"mode": "callback", "sessionId": strings.Repeat("s", 32), "deviceCode": strings.Repeat("d", 43),
+						"userCode": "ABCD-EFGH", "expiresIn": 10, "interval": 1}
+					if !tc.omitProof {
+						reply["reviewProof"], reply["reviewAudience"] = handoff, tc.audience
+					}
+					json.NewEncoder(w).Encode(reply)
+				case "exchange":
+					exchanges.Add(1)
+					json.NewEncoder(w).Encode(struct {
+						Status string `json:"status"`
+						accountCredentials
+					}{"authorized", testCredentials()})
+				case "complete":
+					io.WriteString(w, "{}")
+				default:
+					t.Error("unexpected action")
+				}
+			}))
+			defer server.Close()
+			browserDone := make(chan struct{})
+			client := &accountClient{config: accountConfig{APIURL: server.URL, LoginURL: "https://glowbom.com/draw/"},
+				http: server.Client(), store: store, out: &output, open: func(_ context.Context, link string) error {
+					defer close(browserDone)
+					if tc.omitProof {
+						t.Error("opened ordinary login for a private invite")
+						return errors.New("unexpected browser")
+					}
+					u, err := url.Parse(link)
+					if err != nil || strings.Contains(link, invite) || strings.Contains(u.RawQuery, handoff) ||
+						u.Path != "/draw/desktop-review/" || u.Query().Get("flow") != "cli" || u.Fragment != "review="+handoff {
+						t.Error("browser did not receive the isolated review URL")
+					}
+					before, _ := store.Load()
+					if before.UID != previous.UID {
+						t.Error("replaced the active account before approval")
+					}
+					req := <-starts
+					query := url.Values{"state": {req["state"]}}
+					if tc.deny {
+						query.Set("error", "access_denied")
+					} else {
+						query.Set("code", strings.Repeat("c", 43))
+					}
+					response, err := http.Get(req["redirectUri"] + "?" + query.Encode())
+					if err != nil {
+						t.Error(err)
+						return err
+					}
+					defer response.Body.Close()
+					page, _ := io.ReadAll(response.Body)
+					expected := "Connection canceled"
+					if !tc.deny {
+						expected = "Signed in as " + tc.label
+					}
+					if !strings.Contains(string(page), expected) || strings.Contains(string(page), handoff) {
+						t.Error("incorrect callback page")
+					}
+					return nil
+				}}
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			err := client.login(ctx, false, false, invite)
+			success := !tc.deny && !tc.omitProof
+			if !tc.omitProof {
+				<-browserDone
+			}
+			saved, _ := store.Load()
+			if tc.deny && !errors.Is(err, errBrowserLoginDenied) {
+				t.Fatal("browser cancellation looked like a service failure")
+			}
+			if (err == nil) != success || (saved.UID == testCredentials().UID) != success || (exchanges.Load() == 1) != success {
+				t.Fatalf("incorrect login result: %v", err)
+			}
+			if strings.Contains(output.String(), handoff) || strings.Contains(output.String(), invite) {
+				t.Error("private login data appeared in CLI output")
+			}
+		})
+	}
+}
+
+func TestReadPrivateReviewInvite(t *testing.T) {
+	code := "GBR-" + strings.Repeat("A", 43)
+	for _, value := range []string{code, code + "\n", code + "\r\n"} {
+		if got, err := readReviewCode(strings.NewReader(value)); err != nil || got != code {
+			t.Fatal("valid private invite was rejected")
+		}
+	}
+	for _, value := range []string{"", "GLOWBOM-APPLE", strings.ToLower(code), code + "\nextra", "GBR-" + strings.Repeat("$", 43)} {
+		if _, err := readReviewCode(strings.NewReader(value)); err == nil {
+			t.Fatal("invalid private invite was accepted")
+		}
 	}
 }

@@ -16,6 +16,7 @@ import (
 )
 
 func TestBookModelSelectionPrecedenceAndRestrictions(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	withCodexModels(t, []chatModel{{ID: "codex/build"}, {ID: "codex/writer"}, {ID: "codex/chat"}})
 	service := &chatService{prepare: func() error { return errors.New("OpenCode unavailable") }}
 	for _, test := range []struct{ name, build, override, saved, fallback, want string }{

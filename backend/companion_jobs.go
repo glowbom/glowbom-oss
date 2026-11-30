@@ -46,6 +46,7 @@ type companionJob struct {
 	agentName             string
 	buildTargets          []string
 	attachments           []companionImageAttachment
+	submittedFiles        []string
 	runID                 string
 	resultText            string
 	source                string
@@ -361,6 +362,9 @@ func (j *companionJob) snapshot(local bool) map[string]any {
 	}
 	if local {
 		result["projectPath"] = j.projectPath
+		if len(j.submittedFiles) > 0 {
+			result["submittedFiles"] = append([]string{}, j.submittedFiles...)
+		}
 		if len(j.pendingPermission) > 0 {
 			result["pendingPermission"] = append(json.RawMessage{}, j.pendingPermission...)
 		}
@@ -627,6 +631,10 @@ func (s *companionSession) route(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
+	if current := s.currentProject; current != nil && !current.allows(r.Method, parts) {
+		http.NotFound(w, r)
+		return
+	}
 	if s.routeTasks(w, r, path) {
 		return
 	}
@@ -722,12 +730,20 @@ func (s *companionSession) route(w http.ResponseWriter, r *http.Request) {
 		if request.Model != nil {
 			model = *request.Model
 		}
+		if s.currentProject != nil && model == "" {
+			http.Error(w, "Choose a connected build agent on your phone or in Glowbom before starting the build.", http.StatusBadRequest)
+			return
+		}
 		if err := s.validateModel(r.Context(), model); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		if err := companionValidateBuildTargets(project.path, request.BuildTargets); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if s.currentProject != nil && !s.currentProject.available() {
+			http.Error(w, "The shared project folder changed. Open it in Glowbom and connect again.", http.StatusConflict)
 			return
 		}
 		driver, buildModel := companionBuildDriver(model)
@@ -888,6 +904,12 @@ func (s *companionSession) route(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *companionSession) project(id string) (companionProject, bool) {
+	if current := s.currentProject; current != nil {
+		if id != current.ID || !current.available() {
+			return companionProject{}, false
+		}
+		return current.companionProject, true
+	}
 	s.mu.Lock()
 	project, ok := s.projects[id]
 	s.mu.Unlock()
@@ -918,7 +940,13 @@ func (s *companionSession) history(w http.ResponseWriter, r *http.Request, proje
 		return
 	}
 	defer root.Close()
-	if folder, err := root.Open("history"); err == nil {
+	descriptor, err := readProjectDescriptor(project.path)
+	if err != nil {
+		http.Error(w, "Could not read this project's history.", http.StatusBadRequest)
+		return
+	}
+	historyDirectory := buildHistoryDirectory(descriptor.Kind)
+	if folder, err := root.Open(historyDirectory); err == nil {
 		children, _ := folder.ReadDir(-1)
 		_ = folder.Close()
 		sort.Slice(children, func(i, j int) bool { return children[i].Name() > children[j].Name() })
@@ -926,7 +954,7 @@ func (s *companionSession) history(w http.ResponseWriter, r *http.Request, proje
 			if !child.IsDir() || len(entries) >= 50 {
 				continue
 			}
-			file, err := root.Open(filepath.Join("history", child.Name(), "entry.json"))
+			file, err := root.Open(filepath.Join(historyDirectory, child.Name(), "entry.json"))
 			if err != nil {
 				continue
 			}
@@ -1118,7 +1146,7 @@ func (s *companionSession) jobList(kind string) []map[string]any {
 	result := []map[string]any{}
 	if s.manager != nil && kind == "build" {
 		for _, job := range s.manager.runList() {
-			if job.kind == kind {
+			if job.kind == kind && (s.currentProject == nil || s.currentProject.owns(job)) {
 				if _, ok := s.project(job.projectID); ok {
 					result = append(result, job.snapshot(false))
 				}
@@ -1127,7 +1155,7 @@ func (s *companionSession) jobList(kind string) []map[string]any {
 	} else {
 		s.mu.Lock()
 		for _, job := range s.jobs {
-			if job.kind == kind {
+			if job.kind == kind && (s.currentProject == nil || s.currentProject.owns(job)) {
 				result = append(result, job.snapshot(false))
 			}
 		}
@@ -1154,7 +1182,7 @@ func (s *companionSession) jobHandler(w http.ResponseWriter, r *http.Request, id
 		http.NotFound(w, r)
 		return
 	}
-	if job.kind == "build" && job.projectID != "" {
+	if job.kind == "build" && (job.projectID != "" || s.currentProject != nil) {
 		if _, ok := s.project(job.projectID); !ok {
 			http.NotFound(w, r)
 			return

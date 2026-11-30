@@ -124,17 +124,27 @@ func currentAgentSetupStatus() agentSetupStatus {
 		}
 		status.Agents = append(status.Agents, entry)
 	}
+	status.OpenCode = currentOpenCodeRuntimeStatus()
+	return status
+}
+
+func currentOpenCodeRuntimeStatus() *openCodeRuntimeStatus {
 	selection, err := opencodecompat.Selection()
-	status.OpenCode = &openCodeRuntimeStatus{Selection: selection, Locked: os.Getenv("GLOWBOM_OPENCODE_VERSION") != "", External: strings.TrimSpace(os.Getenv("OPENCODE_URL")) != ""}
+	status := &openCodeRuntimeStatus{Selection: selection, Locked: os.Getenv("GLOWBOM_OPENCODE_VERSION") != "", External: strings.TrimSpace(os.Getenv("OPENCODE_URL")) != ""}
 	if err != nil {
-		status.OpenCode.Selection = "auto"
-		status.OpenCode.Error = err.Error()
-	} else if !status.OpenCode.External {
+		status.Selection = "auto"
+		status.Error = err.Error()
+	} else if !status.External {
 		value, err := opencodecompat.Resolve(context.Background())
 		if err != nil {
-			status.OpenCode.Error = err.Error()
+			status.Error = err.Error()
 		} else {
-			status.OpenCode.Version, status.OpenCode.Protocol, status.OpenCode.Executable = value.Version, value.Protocol, value.Executable
+			status.Version, status.Protocol, status.Executable = value.Version, value.Protocol, value.Executable
+			if os.Getenv("GLOWBOM_DESKTOP") == "1" && !status.Locked && strings.TrimSpace(os.Getenv("GLOWBOM_OPENCODE_BIN")) == "" {
+				if selected, err := opencodecompat.DesktopRuntime(); err == nil && selected != "" {
+					status.Selection = value.Protocol
+				}
+			}
 		}
 	}
 	return status

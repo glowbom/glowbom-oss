@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -34,16 +35,20 @@ type accountCLIRunner func(context.Context, ...string) ([]byte, error)
 type accountBridge struct {
 	mu         sync.Mutex
 	run        accountCLIRunner
+	runReview  func(context.Context, string) error
 	busy       bool
 	loginState string
+	review     bool
 	cancel     context.CancelFunc
 	loginDone  chan struct{}
 	token      string
 }
 
 func newAccountBridge(run accountCLIRunner) *accountBridge {
-	return &accountBridge{run: run, loginState: "idle", token: glowbomServerToken()}
+	return &accountBridge{run: run, runReview: runReviewLogin, loginState: "idle", token: glowbomServerToken()}
 }
+
+var privateReviewCode = regexp.MustCompile(`^GBR-[A-Za-z0-9_-]{43}$`)
 
 func (b *accountBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
@@ -63,15 +68,29 @@ func (b *accountBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/account/login":
 		if r.Method == http.MethodGet {
 			b.mu.Lock()
-			state := b.loginState
+			state, review := b.loginState, b.review
 			b.mu.Unlock()
-			accountBridgeReply(w, http.StatusOK, map[string]any{"version": 1, "state": state})
+			accountBridgeReply(w, http.StatusOK, map[string]any{"version": 1, "state": state, "review": review})
 			return
 		}
 		if !accountMethod(w, r, http.MethodGet, http.MethodPost) {
 			return
 		}
-		b.startLogin(w)
+		b.startLogin(w, "")
+	case "/account/login/review":
+		if !accountMethod(w, r, http.MethodPost) {
+			return
+		}
+		var input struct {
+			ReviewCode string `json:"reviewCode"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !privateReviewCode.MatchString(input.ReviewCode) {
+			accountBridgeReply(w, http.StatusBadRequest, accountUnavailable("invalid_review_code"))
+			return
+		}
+		b.startLogin(w, input.ReviewCode)
 	case "/account/login/cancel":
 		if !accountMethod(w, r, http.MethodPost) {
 			return
@@ -84,6 +103,8 @@ func (b *accountBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		accountBridgeReply(w, http.StatusAccepted, map[string]any{"version": 1, "state": "canceling"})
 	case "/account/project":
 		b.downloadProject(w, r)
+	case "/account/project/setup":
+		b.prepareSetupProject(w, r)
 	case "/account/logout":
 		if !accountMethod(w, r, http.MethodPost) {
 			return
@@ -101,6 +122,7 @@ func (b *accountBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		b.mu.Lock()
 		b.loginState = "idle"
+		b.review = false
 		b.mu.Unlock()
 		accountBridgeReply(w, http.StatusOK, localAccountStatus{Version: 1, Status: "signed_out"})
 	default:
@@ -166,7 +188,7 @@ func validAccountStatus(s localAccountStatus) bool {
 			return false
 		}
 		switch s.SubscriptionStatus {
-		case "premium", "trialing", "canceled", "no subs", "unknown":
+		case "premium", "trialing", "canceled", "no subs", "free", "unknown":
 		default:
 			return false
 		}
@@ -181,10 +203,10 @@ func validAccountStatus(s localAccountStatus) bool {
 	}
 }
 
-func (b *accountBridge) startLogin(w http.ResponseWriter) {
+func (b *accountBridge) startLogin(w http.ResponseWriter, code string) {
 	b.mu.Lock()
 	if b.busy {
-		pending := b.loginState == "pending"
+		pending := b.loginState == "pending" && !b.review && code == ""
 		b.mu.Unlock()
 		if pending {
 			accountBridgeReply(w, http.StatusAccepted, map[string]any{"version": 1, "state": "pending"})
@@ -195,17 +217,27 @@ func (b *accountBridge) startLogin(w http.ResponseWriter) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute+10*time.Second)
 	b.busy, b.loginState, b.cancel = true, "pending", cancel
+	review := code != ""
+	b.review = review
 	b.loginDone = make(chan struct{})
 	done := b.loginDone
 	b.mu.Unlock()
 	go func() {
-		_, err := b.run(ctx, "login")
+		var err error
+		if review {
+			err = b.runReview(ctx, code)
+			if err == nil {
+				clearTeamPreview()
+			}
+		} else {
+			_, err = b.run(ctx, "login")
+		}
 		b.mu.Lock()
 		b.loginState = "complete"
 		if err != nil {
 			b.loginState = "failed"
 		}
-		if ctx.Err() == context.Canceled {
+		if err != nil && (ctx.Err() == context.Canceled || errors.Is(err, errReviewLoginDenied)) {
 			b.loginState = "canceled"
 		}
 		b.busy, b.cancel = false, nil
@@ -213,7 +245,7 @@ func (b *accountBridge) startLogin(w http.ResponseWriter) {
 		b.mu.Unlock()
 		cancel()
 	}()
-	accountBridgeReply(w, http.StatusAccepted, map[string]any{"version": 1, "state": "pending"})
+	accountBridgeReply(w, http.StatusAccepted, map[string]any{"version": 1, "state": "pending", "review": review})
 }
 
 func accountUnavailable(code string) localAccountStatus {
@@ -237,6 +269,7 @@ func accountMethod(w http.ResponseWriter, r *http.Request, methods ...string) bo
 }
 
 var errAccountCLIMissing = errors.New("Glowbom CLI unavailable")
+var errReviewLoginDenied = errors.New("review sign-in canceled")
 
 func accountCommandCapturesStdout(args []string) bool {
 	return len(args) > 0 && (args[0] == "account" || args[0] == "export")
@@ -259,6 +292,19 @@ func (w *accountOutput) Write(p []byte) (int, error) {
 }
 
 func runAccountCLI(ctx context.Context, args ...string) ([]byte, error) {
+	return runAccountCLIWithInput(ctx, nil, args...)
+}
+
+func runReviewLogin(ctx context.Context, code string) error {
+	_, err := runAccountCLIWithInput(ctx, strings.NewReader(code), "login", "--review-code-stdin")
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 3 {
+		return errReviewLoginDenied
+	}
+	return err
+}
+
+func runAccountCLIWithInput(ctx context.Context, input io.Reader, args ...string) ([]byte, error) {
 	executable := strings.TrimSpace(os.Getenv("GLOWBOM_CLI_BIN"))
 	if executable == "" {
 		var err error
@@ -270,6 +316,7 @@ func runAccountCLI(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, errAccountCLIMissing
 	}
 	cmd := exec.CommandContext(ctx, executable, args...)
+	cmd.Stdin = input
 	cmd.WaitDelay = 2 * time.Second
 	cmd.Stderr, cmd.Stdout = io.Discard, io.Discard
 	var output, failure accountOutput

@@ -13,12 +13,18 @@ func prepareStackBuildInstructions(project, instructions string, selectedIDs []s
 	if selectedIDs == nil {
 		return instructions, nil
 	}
-	if len(selectedIDs) == 0 || len(selectedIDs) > 24 {
-		return "", errors.New("Select at least one build target.")
-	}
 	targets, err := projectBuildDefinitions(project)
 	if err != nil {
 		return "", err
+	}
+	if len(targets) == 1 && targets[0].ID == "folder" {
+		if len(selectedIDs) == 0 || (len(selectedIDs) == 1 && selectedIDs[0] == "folder") {
+			return instructions, nil
+		}
+		return "", errors.New("Choose Project folder to work on this existing project.")
+	}
+	if len(selectedIDs) == 0 || len(selectedIDs) > 24 {
+		return "", errors.New("Select at least one build target.")
 	}
 	byID := make(map[string]previewDefinition, len(targets))
 	for _, target := range targets {
@@ -64,6 +70,7 @@ func prepareStackBuildInstructions(project, instructions string, selectedIDs []s
 	for _, target := range selected {
 		if strings.HasPrefix(target.ID, "custom-") {
 			lines = append(lines, "", fmt.Sprintf("[Saved stack: %s]", target.Name), "Output folder: "+filepath.ToSlash(filepath.Clean(target.Directory)))
+			lines = append(lines, fmt.Sprintf("If this prototype has saved source for translation ID %q, use it as a reference for this target. Local records are in .glowbom/translations. Imported exports are listed in glowbom.json. Check the source against the current prototype before applying it, and preserve existing implementation work.", target.translationID()))
 			if target.Description != "" {
 				lines = append(lines, "Stack description:", target.Description)
 			}
@@ -90,6 +97,9 @@ func prepareStackBuildInstructions(project, instructions string, selectedIDs []s
 }
 
 func projectBuildDefinitions(project string) ([]previewDefinition, error) {
+	if descriptor, err := readProjectDescriptor(project); err == nil && descriptor.Kind == existingFolderProjectKind {
+		return []previewDefinition{{ID: "folder", Name: "Project folder", Directory: ".", PreviewMode: "none"}}, nil
+	}
 	defs, err := readPreviewDefinitions(project)
 	if err != nil {
 		return nil, err

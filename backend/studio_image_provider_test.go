@@ -17,6 +17,7 @@ import (
 )
 
 func TestStudioImageOptionsRejectUnsupportedBeforeProvider(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
 		t.Fatal("invalid settings contacted provider")
 		return nil, nil

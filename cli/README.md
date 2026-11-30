@@ -2,6 +2,77 @@
 
 The CLI starts the local Glowbom OSS workflow and checks its tools with `glowbom doctor`. See the [main README](../README.md) for setup.
 
+## Terminal availability and uninstall
+
+On macOS, Linux, and WSL, install the CLI for your user account:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | sh
+```
+
+The installer puts the `glowbom` command in `~/.local/bin` with a link to
+the matching OSS release under `${XDG_DATA_HOME:-$HOME/.local/share}/glowbom/oss`.
+Use `GLOWBOM_INSTALL_DIR` to choose another command directory. If needed, the
+installer prints a command to add that directory to your PATH. PATH is the
+list of folders your shell searches for commands.
+To keep the printed `export` command for new terminals, add it to your shell's
+startup file, such as `~/.zshrc` for zsh.
+
+Install Go and Bun, then run `glowbom start` from any folder. To run your
+checkout's version, use `sh scripts/install.sh --from-source` from the OSS
+root and keep the checkout in place.
+The Mac Desktop app includes a private CLI for its own use. Installing the app
+does not add `glowbom` to Terminal.
+
+Preview removal before uninstalling:
+
+```sh
+glowbom uninstall --dry-run
+glowbom uninstall
+```
+
+The command shows the exact paths and asks you to type `uninstall` to confirm.
+Press Enter to cancel. `--yes` confirms removal without an interactive prompt.
+A standalone CLI removes its own executable and the symbolic link used to run it.
+Its supporting OSS files stay in the per-user installation folder.
+Other installations remain available. Homebrew installations require removal
+through Homebrew. On Windows, close the CLI and remove it with File Explorer
+or its package manager.
+
+On a Mac, include installed Desktop apps in the preview:
+
+```sh
+glowbom uninstall --desktop --dry-run
+glowbom uninstall --desktop
+```
+
+This option finds Glowbom Desktop in `/Applications` and `~/Applications`.
+The CLI inside a recognized Glowbom.app removes that app without `--desktop`.
+Quit Desktop first. The command moves each recognized app into a separate folder
+in your Trash. It preserves the complete app bundle and does not stop processes.
+Apps with an unreadable or unrecognized identity require removal through Finder.
+
+Projects, saved settings, and sign-ins stay on the computer. After removing
+Desktop, the next installation starts setup again. Removing only a standalone
+CLI keeps Desktop setup progress unchanged.
+Separately installed OpenCode, Codex, and other tools stay installed.
+This restarts setup without removing your accounts or making the computer clean.
+To remove the CLI's saved Glowbom login, run `glowbom logout` before uninstalling.
+The command does not remove shell profile entries or search for other CLI copies.
+
+These uninstall commands are in the current source. Older installed releases
+need an updated CLI before they support them.
+
+If `glowbom` is not available in Terminal, use the CLI inside the installed Mac app:
+
+```sh
+"/Applications/Glowbom.app/Contents/MacOS/glowbom" uninstall
+```
+
+The 4.3.0 uninstaller kept setup progress. The next Desktop update offers one
+setup review to existing users. They can choose Finish later and keep working.
+Later updates do not repeat that review unless Desktop was uninstalled again.
+
 ## Start the local workflow
 
 From this source directory, run:
@@ -30,8 +101,8 @@ glowbom start --web-dir /absolute/path/to/web --backend-port 4591 --web-port 459
 
 The alternate directory must be absolute. Instance names use lowercase letters,
 digits, and hyphens, begin with a letter, and contain at most 48 characters.
-Ports must be different and between 1 and 65535. The backend still comes from the
-current OSS checkout, whose `backend/` and `web/` directories must be siblings.
+Ports must be different and between 1 and 65535. The backend comes from the
+same installation or checkout as the default web interface.
 `--no-browser`, `--show-local-auth`, and the `code` alias remain supported.
 
 Each instance holds its own lock until it exits. A second launch of the same
@@ -63,27 +134,20 @@ lowercase hexadecimal characters to identify the process it started.
 
 ### Linux folder picker
 
-Opening or saving a project needs `zenity`, `qarma`, `yad`, or `kdialog` on
-the backend's `PATH`. `glowbom doctor` reports whether one is available.
+You can paste a full folder path into the project picker. To choose a folder
+in a graphical window, install `zenity`, `qarma`, `yad`, or `kdialog`.
+`glowbom doctor` reports whether it found one.
 
-When a Linux desktop session has no supported picker, `glowbom start` installs
-Zenity before starting the services. It uses Omarchy's package command when
-running in a terminal on Omarchy, or pacman, apt-get, dnf, or zypper elsewhere.
-Your system may ask for an administrator password through the terminal or a
-desktop authorization dialog. An existing supported picker is left in place.
-
-If installation fails, the launcher prints an install command and continues.
-Without a desktop session, it prints that command and skips installation.
-You can install the tool yourself and retry the folder picker without restarting
-Glowbom. On Omarchy, run:
+To ask Glowbom to install Zenity on a Linux desktop, run:
 
 ```sh
-omarchy pkg add zenity
+glowbom start --install-folder-picker
 ```
 
-On Arch Linux without Omarchy, run `sudo pacman -S --needed zenity`.
-This setup behavior is in the current CLI source. From this directory, use
-`go run . start` to try it before updating an older installed CLI.
+Your package manager can ask for an administrator password for this optional
+installation. The usual `glowbom start` command skips it.
+Older Linux releases can offer to install Zenity at startup. Use the source
+installer above for the current behavior.
 
 ## OpenCode versions
 
@@ -245,19 +309,30 @@ glowbom generate-image "Combine this character and setting" --ref character.png 
 
 The command uses your Glowbom account allowance and downloads the result to the current directory with a unique filename. `--output` selects a new filename or an existing directory. It does not overwrite existing files or create missing directories. The terminal prints the saved path and the generation cost returned by the API, or says when accounting is still pending.
 
-Repeat `--ref` to supply multiple local image files or HTTPS image URLs. References are read or downloaded and sent as image data. They are not uploaded to your saved Glowbom project. The default Flux fast model accepts up to five references; `--quality high` and `--source nano-banana` accept up to eight. References must fit within the API's combined seven-million-character data limit. Flux also limits each reference to four megapixels, with a combined nine-megapixel limit for high quality.
+Repeat `--ref` to supply multiple local image files or HTTPS image URLs. The CLI reads their contents and sends them with the prompt. Flux fast and Grok Imagine Image 2.0 accept up to five references. Flux high, Nano Banana 2, Nano Banana 2 Lite, and GPT Image 2.5 Flare accept up to eight. References must fit within the API's combined seven-million-character data limit. Flux also limits each reference to four megapixels, with a combined nine-megapixel limit for high quality.
 
 ```sh
 glowbom generate-image "Match the colors and composition" --ref palette.png --ref layout.jpg --quality high
 glowbom generate-image "An illustrated scene with these objects" --ref object.png --source nano-banana
+glowbom generate-image "A friendly robot" --source nano-banana-2-lite
+glowbom generate-image "A colorful garden" --source gpt-image-2.5-flare
+glowbom generate-image "Paint this garden at dawn" --source grok-imagine-image-2.0 --ref garden.jpg
 glowbom generate-image "A mountain landscape" --format webp --output mountains.webp
 ```
 
-`--format` accepts `png`, `jpg`, or `webp` and defaults to PNG. The API may change the format for transparency or the selected model. Automatically named files use the actual returned format. An explicit output filename is kept as given; its extension does not convert the image. `--quality` selects the Flux reference model and has no effect on text-only Flux generation or Nano Banana.
+`--format` accepts `png`, `jpg`, or `webp` and defaults to PNG. Use the default format for Nano Banana 2 Lite, GPT Image 2.5 Flare, and Grok. These models return the provider's native image format. Automatically named files use the actual returned format, such as `.jpg` for JPEG. An explicit output filename is kept as given. Its extension does not convert the image. `--quality high` selects the higher-quality Flux reference model.
 
-PNG, JPEG, GIF, and WebP references are supported. Flux fast requires WebP files with an extended header that the API can measure; use PNG, JPEG, or high quality when the CLI reports an unsupported WebP reference. Invalid local inputs and output paths are checked before generation. Generated downloads are limited to 25 MiB. Downloads never receive your account token. An interrupted or failed generation is not automatically retried because it may already have used allowance.
+All models use your Glowbom account allowance. Glowbom supplies the provider key. The hosted service must support the selected model.
 
-From this source directory, use `go run . generate-image ...` in place of `glowbom generate-image ...`. Run `glowbom generate-image --help` for all options. Login, token refresh, account lookup, logout, and image generation with references using both Flux and Nano Banana have passed user-run production smoke tests. Automated tests use simulated API and image servers without spending account allowance.
+Nano Banana 2 Lite and GPT Image 2.5 Flare each use 16.08 Glowbom credits ($0.0804), including references. Grok Imagine Image 2.0 reserves 9.6 credits ($0.048) for one square 1K image at low quality, plus 2.4 credits ($0.012) per reference. The CLI shows that maximum before sending the request and reports the settled charge when available.
+
+The CLI downloads each new image from a temporary provider link. A new generation can spend credits even if its download fails. If the connection drops, check your account before running the command again. Running it again starts a new paid request.
+
+If an older CLI gave you an ElevenLabs request ID, use `--request-id` with the original prompt, model, and references to check it. An existing saved job can return a fresh link to the original image. A request with only a billing record can report its charge but cannot return the image. If the original request never reached the server, supplying its ID can start the first generation.
+
+All models accept PNG, JPEG, and WebP references. Flux and Nano Banana 2 also accept GIF and can produce transparent backgrounds. Flux fast requires WebP files with an extended header that the API can measure. Use PNG, JPEG, or high quality when the CLI reports an unsupported WebP reference. Invalid local inputs and output paths are checked before generation. Generated downloads are limited to 25 MiB. Downloads never receive your account token.
+
+From this source directory, use `go run . generate-image ...` in place of `glowbom generate-image ...`. Run `glowbom generate-image --help` for all options. Login, token refresh, account lookup, logout, and image generation with references using both Flux and Nano Banana passed user-run production smoke tests. The Grok and updated ElevenLabs paths still need live provider acceptance. Automated tests use simulated API and image servers without spending account allowance.
 
 ## Storage and configuration
 

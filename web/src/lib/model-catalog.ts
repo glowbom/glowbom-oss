@@ -6,6 +6,7 @@ import type {
   ProviderID,
   ResolvedRefineModel,
 } from '../types/opencode';
+import { modelProviderName } from './model-display';
 
 const OPTION_SEPARATOR = '::';
 
@@ -17,10 +18,10 @@ export const MODEL_PROVIDERS: ModelCatalogProvider[] = [
   },
   {
     id: 'xai',
-    label: 'xAI',
+    label: modelProviderName('xai'),
     requiresKey: true,
     keyField: 'xaiKey',
-    keyLabel: 'xAI API Key',
+    keyLabel: `${modelProviderName('xai')} API Key`,
   },
   {
     id: 'fireworks',
@@ -38,10 +39,10 @@ export const MODEL_PROVIDERS: ModelCatalogProvider[] = [
   },
   {
     id: 'opencode',
-    label: 'OpenCode Zen',
+    label: modelProviderName('opencode'),
     requiresKey: true,
     keyField: 'opencodeZenKey',
-    keyLabel: 'OpenCode Zen API Key',
+    keyLabel: `${modelProviderName('opencode')} API Key`,
   },
   {
     id: 'openai',
@@ -134,25 +135,25 @@ const STATIC_MODEL_CATALOG: Record<ProviderID, ModelCatalogEntry[]> = {
       providerId: 'opencode',
       id: 'kimi-k2.5-free',
       label: 'Kimi K2.5 FREE',
-      description: 'OpenCode Zen Kimi K2.5 free tier.',
+      description: 'OpenCode Console Kimi K2.5 free tier.',
     },
     {
       providerId: 'opencode',
       id: 'glm-5-free',
       label: 'GLM 5 FREE',
-      description: 'OpenCode Zen GLM-5 free tier.',
+      description: 'OpenCode Console GLM-5 free tier.',
     },
     {
       providerId: 'opencode',
       id: 'minimax-m2.5-free',
       label: 'MiniMax M2.5 FREE',
-      description: 'OpenCode Zen MiniMax free tier.',
+      description: 'OpenCode Console MiniMax free tier.',
     },
     {
       providerId: 'opencode',
       id: 'big-pickle',
       label: 'Big Pickle FREE',
-      description: 'OpenCode Zen Big Pickle free tier.',
+      description: 'OpenCode Console Big Pickle free tier.',
     },
   ],
   openai: [

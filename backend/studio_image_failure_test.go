@@ -63,6 +63,7 @@ func assertStudioImageFailureRecovery(t *testing.T, id, prompt, referenceID, wan
 }
 
 func TestStudioImageFailureChatGPTEditSurvivesStatusAndRestart(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, tc := range []struct {
 		providerStatus int
 		wantStatus     int
@@ -124,6 +125,7 @@ func TestStudioImageFailureGlowbomSurvivesStatusAndRestart(t *testing.T) {
 }
 
 func TestStudioImageFailureCodexAppServerSurvivesStatusAndRestart(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateStudioProgress(t)
 	isolateProjectIconCredentials(t)
 	mockCodexAppServerImages(t, "terminal-error")

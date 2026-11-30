@@ -44,6 +44,45 @@ func TestLiveV1ServerHealthAndCatalog(t *testing.T) {
 	if providers == nil || len(providers.Providers) == 0 {
 		t.Fatal("live V1 provider catalog is empty")
 	}
+	service := &chatService{serverURL: serverURL, directory: directory, client: openCodeHTTPClient(&http.Client{})}
+	models, err := service.models(ctx)
+	if err != nil {
+		t.Fatalf("live V1 connected catalog: %v", err)
+	}
+	count := 0
+	buildsByProvider := map[string]int{}
+	for _, model := range models {
+		if driver, _ := companionBuildDriver(model.ID); driver == "opencode" && model.Build {
+			count++
+			provider, _, _ := strings.Cut(model.ID, "/")
+			buildsByProvider[provider]++
+		}
+	}
+	if count == 0 {
+		t.Fatal("live V1 returned no connected OpenCode build models")
+	}
+	t.Logf("Found %d OpenCode build models across %d providers (Console %d, Go %d)", count, len(buildsByProvider), buildsByProvider["opencode"], buildsByProvider["opencode-go"])
+}
+
+func TestConnectedCatalogReadsLargeOpenCodeV1Response(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/provider" {
+			t.Errorf("unexpected catalog path %s", r.URL.Path)
+		}
+		io.WriteString(w, `{"registryMetadata":"`+strings.Repeat("x", 8<<20)+`","connected":["sample"],"all":[{"id":"sample","models":{"builder":{"tool_call":true}}}]}`)
+	}))
+	defer server.Close()
+	service := &chatService{serverURL: server.URL, client: server.Client()}
+	models, err := service.models(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, model := range models {
+		if model.ID == "sample/builder" && model.Build {
+			return
+		}
+	}
+	t.Fatal("large registry hid the connected OpenCode build model")
 }
 
 func TestOpenCodeServerProbeModernV1PreservesProviderRoutes(t *testing.T) {

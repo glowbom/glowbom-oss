@@ -240,6 +240,9 @@ func chatTranslationSnapshot(project, id string) (string, error) {
 		return "", err
 	}
 	defer root.Close()
+	if err := checkTranslationTarget(root, id); err != nil {
+		return "", err
+	}
 	saved, err := readChatTranslations(root)
 	if err != nil {
 		return "", err
@@ -289,6 +292,9 @@ func saveChatTranslation(project string, stack chatStack, code, source, expected
 		return nil, err
 	}
 	defer root.Close()
+	if err := checkTranslationTarget(root, stack.ID); err != nil {
+		return nil, err
+	}
 	saved, err := readChatTranslations(root)
 	if err != nil {
 		return nil, err
@@ -389,12 +395,19 @@ func (s *chatService) resultHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer root.Close()
+	source, err := readImportedChatHTML(root, html)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	saved, err := readChatTranslations(root)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	result := chatResult{HTML: html, SourceHash: chatSourceHash(html), Translations: latestChatTranslations(saved), BookSource: currentPrototypeBookSource(root, html)}
+	// Preview refresh, translation freshness, and Book identity still follow the
+	// live prototype. The displayed source can retain the web's image prompts.
+	result := chatResult{HTML: source, SourceHash: chatSourceHash(html), Translations: latestChatTranslations(saved), BookSource: currentPrototypeBookSource(root, html)}
 	for i := range result.Translations {
 		result.Translations[i].Outdated = result.Translations[i].SourceHash != result.SourceHash
 	}

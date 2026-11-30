@@ -145,7 +145,7 @@ func TestDoctorReportsFolderPicker(t *testing.T) {
 			if !strings.Contains(out.String(), "[ok]") || !strings.Contains(out.String(), "/usr/bin/kdialog") {
 				t.Fatalf("installed picker output=%q", out.String())
 			}
-		} else if !strings.Contains(out.String(), "[MISSING]") || !strings.Contains(out.String(), "omarchy pkg add zenity") || strings.Contains(out.String(), "sudo /usr/bin/omarchy") {
+		} else if !strings.Contains(out.String(), "[optional]") || !strings.Contains(out.String(), "omarchy pkg add zenity") || strings.Contains(out.String(), "sudo /usr/bin/omarchy") {
 			t.Fatalf("missing picker output=%q", out.String())
 		}
 	}

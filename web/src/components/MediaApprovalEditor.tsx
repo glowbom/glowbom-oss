@@ -64,6 +64,7 @@ export function MediaApprovalEditor({ approval, busy, error, onRespond, draft }:
   const validationError = mediaApprovalGenerateError(items);
   const unavailableSource = items.map((item) => mediaApprovalSourceError(item, sources, keys, sourcesLoaded, loadingVideoSources ? undefined : videoSources)).find(Boolean);
   const generateDisabled = busy || !!referenceBusy || !!validationError || !!unavailableSource || (imageSelected && (loadingSources || !!sourceError)) || (videoSelected && (loadingVideoSources || !!videoSourceError));
+  const videoChoices = videoSources.length ? videoSources : studioVideoSources;
   const videoEstimates = selected.filter((item) => item.mediaType === 'video').map((item) => studioVideoEstimate(mediaApprovalVideoOptions(item), true));
   const videoTotalUSD = videoEstimates.reduce((total, estimate) => total + (estimate.usd || 0), 0);
   const hasSubscriptionVideo = selected.some((item) => item.mediaType === 'video' && item.sourceId === 'xai-subscription');
@@ -185,8 +186,8 @@ export function MediaApprovalEditor({ approval, busy, error, onRespond, draft }:
               <div className="media-editor-source-settings">
               {item.mediaType === 'image' ? <StudioImageSettings options={imageOptions} sources={imageSources} hideKey loading={loadingSources} disabled={busy || !!item.excluded || !!referenceBusy} hasReference={hasReference} onChange={(options) => updateItem(item.id, updateMediaImageOptions(options))} /> : <label>Generate with<select value={item.sourceId || ''} onChange={(event) => updateItem(item.id, item.mediaType === 'video' ? updateMediaVideoOptions(item, { sourceId: event.target.value as StudioVideoSourceID, modelId: '', resolution: '', durationSeconds: 0 }) : { sourceId: event.target.value })}>
                 <option value="">Choose a source</option>
-                {item.sourceId && !['veo-api', 'xai-api', 'xai-subscription', 'elevenlabs-api'].includes(item.sourceId) && <option value={item.sourceId}>{item.sourceId}</option>}
-                {item.mediaType === 'video' && studioVideoSources.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
+                {item.sourceId && (item.mediaType === 'video' ? !videoChoices.some(source => source.id === item.sourceId) : item.sourceId !== 'elevenlabs-api') && <option value={item.sourceId} disabled>{item.sourceId} (unavailable)</option>}
+                {item.mediaType === 'video' && videoChoices.map((source) => <option key={source.id} value={source.id}>{source.name}</option>)}
                 {item.mediaType === 'audio' && <option value="elevenlabs-api">ElevenLabs API</option>}
               </select></label>}
               {item.mediaType === 'video' && <>
@@ -202,7 +203,7 @@ export function MediaApprovalEditor({ approval, busy, error, onRespond, draft }:
               {item.mediaType === 'video' && <>
                 <p className="media-editor-note">{videoEstimate.label}. <a href={videoEstimate.pricingURL} target="_blank" rel="noreferrer">Provider pricing</a>, checked {videoEstimate.checkedOn}. Actual charges may differ.</p>
                 {item.sourceId === 'veo-api' && item.resolution === '1080p' && <p className="media-editor-note">Google requires 8 seconds at 1080p.</p>}
-                {item.sourceId === 'xai-subscription' && <p className="media-editor-note">Uses your Grok connection in OpenCode. Video access depends on your account; allowance or purchased credits may apply.</p>}
+                {item.sourceId === 'xai-subscription' && videoSources.some(source => source.id === item.sourceId) && <p className="media-editor-note">Uses your Grok connection in OpenCode. Video access depends on your account; allowance or purchased credits may apply.</p>}
               </>}
               {item.mediaType === 'audio' && <p className="media-editor-note">Uses your ElevenLabs API key in Settings. Provider charges apply.</p>}
               <label>{item.audioType === 'voice' ? 'Words to speak' : 'Generation prompt'}<textarea rows={3} maxLength={10000} autoFocus={added && expanded} value={item.prompt} onChange={(event) => updateItem(item.id, { prompt: event.target.value })} placeholder="Describe what to create" /></label>

@@ -99,7 +99,13 @@ func SaveSelection(selection string) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	if os.Getenv("GLOWBOM_DESKTOP") == "1" {
+		return clearDesktopRuntime()
+	}
+	return nil
 }
 
 // Resolve selects a real executable once, so diagnostics and startup agree.
@@ -118,6 +124,13 @@ func Resolve(ctx context.Context) (Runtime, error) {
 			err = errors.New("The configured OpenCode executable does not match the selected version.")
 		}
 		return value, err
+	}
+	if os.Getenv("GLOWBOM_DESKTOP") == "1" && strings.TrimSpace(os.Getenv("GLOWBOM_OPENCODE_VERSION")) == "" {
+		if selected, err := DesktopRuntime(); err != nil {
+			return Runtime{}, err
+		} else if selected != "" {
+			return Detect(ctx, selected)
+		}
 	}
 	names := []string{"opencode", "opencode2"}
 	if runtime.GOOS == "windows" {

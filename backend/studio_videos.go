@@ -76,14 +76,15 @@ func studioVideoGenerateHandler(w http.ResponseWriter, r *http.Request) {
 	if request.UseSavedKey && !authorizeVoiceKey(w, r) {
 		return
 	}
-	legacySource := request.SourceID == ""
-	// Preserve the implicit source used by earlier clients; new clients select one explicitly.
-	if request.SourceID == "" {
-		if grokSubscriptionMediaEnabled() {
-			if _, connected := findStudioVideoSubscription(); connected {
-				request.SourceID = "xai-subscription"
+	request.SourceID = strings.TrimSpace(request.SourceID)
+	// Keep older API-key clients, but never replace an implicit subscription with a paid API request.
+	if request.SourceID == "" && strings.TrimSpace(request.APIKey) == "" && !request.UseSavedKey {
+		if _, connected := findStudioVideoSubscription(); connected {
+			if err := requireGrokSubscriptionMedia(); err != nil {
+				writeStudioProviderError(w, err, "Choose a video API source.")
+				return
 			}
-
+			request.SourceID = "xai-subscription"
 		}
 	}
 	options, err := normalizeStudioVideoOptions(studioVideoOptions{SourceID: request.SourceID, ModelID: request.ModelID, Resolution: request.Resolution, AspectRatio: request.AspectRatio, DurationSeconds: request.DurationSeconds})
@@ -93,6 +94,10 @@ func studioVideoGenerateHandler(w http.ResponseWriter, r *http.Request) {
 		err = validateHiggsfieldVideoReferences(options)
 	}
 	if err != nil {
+		if errors.Is(err, errGrokSubscriptionMediaDisabled) {
+			writeStudioProviderError(w, err, "Choose a video API source.")
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -136,13 +141,6 @@ func studioVideoGenerateHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	key, err = resolveStudioVideoKey(ctx, options.SourceID, request.APIKey, request.UseSavedKey)
 	if err != nil {
-		if legacySource && !grokSubscriptionMediaEnabled() {
-			if _, connected := findStudioVideoSubscription(); connected {
-				progress.failed(ctx, "Choose a video API source or Grok subscription.")
-				writeStudioProviderError(w, errGrokSubscriptionMediaDisabled, "Connect a video API key.")
-				return
-			}
-		}
 		progress.failed(ctx, "Add the selected provider API key to generate this video.")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

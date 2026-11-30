@@ -43,6 +43,7 @@ func setImageApprovalOptions(item *OpenCodeMediaApprovalItem, options studioImag
 }
 
 func TestMediaApprovalImageSettingsSurviveReviewAndGeneration(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "image-fixture-token")
 	t.Setenv("GLOWBOM_ENABLE_GROK_SUBSCRIPTION_MEDIA", "1")
 	for _, options := range []studioImageOptions{
@@ -181,6 +182,7 @@ func TestPostPassImageSharedKeyPrecedenceAndAuthorization(t *testing.T) {
 }
 
 func TestPostPassImageSubscriptionNeverUsesAPIKey(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_ENABLE_GROK_SUBSCRIPTION_MEDIA", "1")
 	store := &postPassVideoTestKeyStore{key: "saved-api-fixture-key"}
 	previous := studioVideoKeys
@@ -213,6 +215,7 @@ func TestPostPassImageSubscriptionNeverUsesAPIKey(t *testing.T) {
 }
 
 func TestImagePrivateAuthorizationCannotBeForgedOverHTTP(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "image-fixture-token")
 	t.Setenv("GLOWBOM_ENABLE_GROK_SUBSCRIPTION_MEDIA", "1")
 	store := &postPassVideoTestKeyStore{key: "saved-api-fixture-key"}
@@ -270,6 +273,7 @@ func TestImagePrivateAuthorizationCannotBeForgedOverHTTP(t *testing.T) {
 }
 
 func TestRefineImageCredentialsRequireAuthenticatedIntake(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv("GLOWBOM_SERVER_TOKEN", "image-fixture-token")
 	for _, payload := range []map[string]any{
 		{"imageUseSavedKey": true, "imageSavedKeyAuthorized": true},

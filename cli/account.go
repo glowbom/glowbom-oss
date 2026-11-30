@@ -164,7 +164,10 @@ func (c *accountClient) request(ctx context.Context, path, token string, body an
 	return nil
 }
 
-func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool) error {
+func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool, reviewCode string) error {
+	if reviewCode != "" && (deviceAuth || noBrowser) {
+		return errors.New("review sign-in requires a browser on this computer")
+	}
 	verifierBytes := make([]byte, 32)
 	if _, err := rand.Read(verifierBytes); err != nil {
 		return errors.New("could not create a secure login request")
@@ -193,12 +196,17 @@ func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool) e
 		start["redirectUri"] = callback.redirectURI()
 	}
 	var session struct {
-		Mode       string `json:"mode"`
-		SessionID  string `json:"sessionId"`
-		DeviceCode string `json:"deviceCode"`
-		UserCode   string `json:"userCode"`
-		ExpiresIn  int    `json:"expiresIn"`
-		Interval   int    `json:"interval"`
+		Mode           string `json:"mode"`
+		SessionID      string `json:"sessionId"`
+		DeviceCode     string `json:"deviceCode"`
+		UserCode       string `json:"userCode"`
+		ExpiresIn      int    `json:"expiresIn"`
+		Interval       int    `json:"interval"`
+		ReviewProof    string `json:"reviewProof"`
+		ReviewAudience string `json:"reviewAudience"`
+	}
+	if reviewCode != "" {
+		start["reviewCode"] = reviewCode
 	}
 	if err := c.request(ctx, "/cliAuth", "", start, &session); err != nil {
 		return err
@@ -215,6 +223,29 @@ func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool) e
 	query.Set("flow", "cli")
 	query.Set("session", session.SessionID)
 	loginURL.RawQuery = query.Encode()
+	if reviewCode != "" {
+		if !callbackCodePattern.MatchString(session.ReviewProof) {
+			return errors.New("Glowbom could not start review sign-in; check the private code and try again")
+		}
+		switch session.ReviewAudience {
+		case "apple":
+			callback.reviewName = "Apple Review"
+		case "yc":
+			callback.reviewName = "YC Demo"
+		case "sfp":
+			callback.reviewName = "Solo Founders Program"
+		case "speedrun":
+			callback.reviewName = "a16z Speedrun"
+		case "experiential":
+			callback.reviewName = "Experiential Labs"
+		default:
+			return errors.New("Glowbom returned an unknown review account")
+		}
+		loginURL = loginURL.JoinPath("desktop-review/")
+		loginURL.Fragment = "review=" + session.ReviewProof
+	} else if session.ReviewProof != "" || session.ReviewAudience != "" {
+		return errors.New("Glowbom returned an unexpected review session")
+	}
 	ctx, expire := context.WithTimeout(ctx, time.Duration(session.ExpiresIn)*time.Second)
 	defer expire()
 	proof := map[string]string{"action": "exchange", "sessionId": session.SessionID,
@@ -236,10 +267,12 @@ func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool) e
 			return c.saveLogin(ctx, result.accountCredentials, proof)
 		})
 	}
-	fmt.Fprintf(c.out, "Open this link to connect your Glowbom account:\n%s\n\n", loginURL.String())
+	if reviewCode == "" {
+		fmt.Fprintf(c.out, "Open this link to connect your Glowbom account:\n%s\n\n", loginURL.String())
+	}
 	if deviceAuth {
 		fmt.Fprintf(c.out, "Enter this code in the browser: %s\n", session.UserCode)
-	} else {
+	} else if reviewCode == "" {
 		fmt.Fprintln(c.out, "Use a browser on this computer. For a remote terminal, use glowbom login --device-auth.")
 	}
 	fmt.Fprintln(c.out, "Only approve a login you started. Waiting for approval...")
@@ -257,6 +290,9 @@ func (c *accountClient) login(ctx context.Context, noBrowser, deviceAuth bool) e
 			case err := <-browserOpened:
 				browserOpened = nil
 				if err != nil {
+					if reviewCode != "" {
+						return errors.New("could not open the browser for review sign-in; try the code again in Desktop")
+					}
 					fmt.Fprintln(c.out, "The browser could not open automatically. Open the link above to continue.")
 				}
 			case <-ctx.Done():
@@ -390,10 +426,24 @@ func (c *accountClient) account(ctx context.Context, forceRefresh bool) error {
 	return nil
 }
 
+func readReviewCode(input io.Reader) (string, error) {
+	// A private invite is a four-character prefix and 43 characters, optionally
+	// followed by a newline. Bound reads and never echo the supplied input.
+	data, err := io.ReadAll(io.LimitReader(input, 50))
+	code := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	suffix, found := strings.CutPrefix(code, "GBR-")
+	if err != nil || !found || !callbackCodePattern.MatchString(suffix) {
+		return "", errors.New("enter a valid private review code")
+	}
+	return code, nil
+}
+
 func runAccountCommand(command string, args []string) int {
 	flags := flag.NewFlagSet("glowbom "+command, flag.ContinueOnError)
 	noBrowser, deviceAuth, forceRefresh, jsonOutput := false, false, false, false
+	var reviewCodeStdin bool
 	if command == "login" {
+		flags.BoolVar(&reviewCodeStdin, "review-code-stdin", false, "Read a private review invite from standard input")
 		flags.BoolVar(&noBrowser, "no-browser", false, "Print the login link without opening a browser")
 		flags.BoolVar(&deviceAuth, "device-auth", false, "Use a terminal code and polling for a remote machine")
 	}
@@ -432,7 +482,13 @@ func runAccountCommand(command string, args []string) int {
 		defer cancel()
 		switch command {
 		case "login":
-			err = c.login(ctx, noBrowser, deviceAuth)
+			var code string
+			if reviewCodeStdin {
+				code, err = readReviewCode(os.Stdin)
+			}
+			if err == nil {
+				err = c.login(ctx, noBrowser, deviceAuth, code)
+			}
 		case "account":
 			err = c.account(ctx, forceRefresh)
 		case "logout":
@@ -444,6 +500,9 @@ func runAccountCommand(command string, args []string) int {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "Glowbom:", err)
+		if reviewCodeStdin && errors.Is(err, errBrowserLoginDenied) {
+			return 3
+		}
 		return 1
 	}
 	return 0

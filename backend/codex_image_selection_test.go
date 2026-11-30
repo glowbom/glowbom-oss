@@ -79,6 +79,7 @@ func TestCodexImageSelectsNewerSignInOnlyForSameIdentity(t *testing.T) {
 }
 
 func TestCodexImageNewerSignInUsedBeforeSingleGenerationRequest(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	now := time.Now().Unix()
 	first, _ := codexImageIdentityTestAuth(t, false, "workspace", "user", now-200, now+3600)
 	second, token := codexImageIdentityTestAuth(t, true, "workspace", "user", now-100, now+3600)

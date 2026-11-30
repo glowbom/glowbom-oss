@@ -17,6 +17,7 @@ import (
 const codexImageRoutingAuth = `{"openai":{"type":"oauth","access":"subscription-token","refresh":"refresh-token","accountId":"image-account","expires":4102444800000}}`
 
 func TestChatGPTImageSourceAvailableWithoutPlatformKey(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, codexImageRoutingAuth)
 	mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {
 		t.Fatal("source discovery made a network request")
@@ -50,6 +51,7 @@ func TestChatGPTImageSourceAvailableWithoutPlatformKey(t *testing.T) {
 }
 
 func TestChatGPTImageSourceDoesNotAcceptAPIKeyAsSubscription(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, `{"openai":{"type":"api","key":"platform-key"}}`)
 	if _, _, err := resolveProjectIconSource(projectIconRequest{SourceID: "openai-subscription", APIKey: "another-platform-key"}); err == nil {
 		t.Fatal("subscription selection accepted an API key")
@@ -57,6 +59,7 @@ func TestChatGPTImageSourceDoesNotAcceptAPIKeyAsSubscription(t *testing.T) {
 }
 
 func TestChatGPTImageRoutingPreservesReferencesAndAspects(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, entry := range []struct {
 		name     string
 		size     string
@@ -125,6 +128,7 @@ func TestChatGPTImageRoutingPreservesReferencesAndAspects(t *testing.T) {
 }
 
 func TestChatGPTIconAndStudioSaveGeneratedImages(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	for _, target := range []string{"icon", "studio"} {
 		t.Run(target, func(t *testing.T) {
 			isolateProjectIconCredentials(t, codexImageRoutingAuth)
@@ -165,6 +169,7 @@ func TestChatGPTIconAndStudioSaveGeneratedImages(t *testing.T) {
 }
 
 func TestChatGPTImageFailureDoesNotReplayOrLeakProviderBody(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t, codexImageRoutingAuth)
 	calls := 0
 	mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {

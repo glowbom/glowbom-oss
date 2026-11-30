@@ -180,6 +180,7 @@ type bookStoryOptions struct {
 }
 
 func writeProjectBookStory(ctx context.Context, projectPath, entryID string, options ...bookStoryOptions) (projectBook, bool, error) {
+	ctx = captureModelSelection(ctx)
 	option := bookStoryOptions{}
 	if len(options) > 0 {
 		option = options[0]

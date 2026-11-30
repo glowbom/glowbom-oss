@@ -33,7 +33,19 @@ func (s *companionSession) models(ctx context.Context) ([]chatModel, error) {
 		selected = append(selected, choice.Model)
 	}
 	s.mu.Unlock()
-	return boundedCompanionModels(models, selected...), nil
+	models = boundedCompanionModels(models, selected...)
+	if s.currentProject != nil {
+		for i, model := range models {
+			if driver, _ := companionBuildDriver(model.ID); driver == "opencode" && !strings.HasPrefix(model.Provider, "OpenCode") {
+				provider := model.Provider
+				if provider == "" {
+					provider, _, _ = strings.Cut(model.ID, "/")
+				}
+				models[i].Provider = "OpenCode · " + provider
+			}
+		}
+	}
+	return models, nil
 }
 
 func (s *companionSession) buildModelOptions(ctx context.Context) ([]chatModel, error) {
@@ -133,7 +145,8 @@ func (s *companionSession) validateModel(ctx context.Context, model string) erro
 	if model == "" {
 		return nil
 	}
-	if !validCompanionModelID(model) {
+	openCodeDefault := s.currentProject != nil && model == companionOpenCodeDefaultModel
+	if !openCodeDefault && !validCompanionModelID(model) {
 		return errors.New("Choose a connected Desktop build model.")
 	}
 	models, err := s.buildModelOptions(ctx)
@@ -141,7 +154,8 @@ func (s *companionSession) validateModel(ctx context.Context, model string) erro
 		return err
 	}
 	for _, option := range models {
-		if option.ID == model {
+		driver, _ := companionBuildDriver(option.ID)
+		if option.ID == model || (openCodeDefault && driver == "opencode") {
 			return nil
 		}
 	}
@@ -238,21 +252,24 @@ func (m *companionManager) buildModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path := r.URL.Query().Get("projectPath")
+	currentOnly := r.URL.Query().Get("scope") == companionCurrentProjectScope
 	if r.Method == http.MethodPut {
 		// Decode once here, then pass only the model to the shared validation path.
 		var request struct {
 			ProjectPath      string  `json:"projectPath"`
 			Model            string  `json:"model"`
+			Scope            string  `json:"scope,omitempty"`
 			ExpectedRevision *uint64 `json:"expectedRevision,omitempty"`
 		}
 		if !companionDecode(w, r, &request, 2048) {
 			return
 		}
 		path = request.ProjectPath
+		currentOnly = request.Scope == companionCurrentProjectScope
 		m.mu.Lock()
 		session := m.session
 		m.mu.Unlock()
-		if session == nil || session.ctx.Err() != nil || !m.now().Before(session.expires) {
+		if session == nil || currentOnly && session.currentProject == nil || session.ctx.Err() != nil || !m.now().Before(session.expires) {
 			writeJSON(w, companionBuildModel{})
 			return
 		}
@@ -272,7 +289,7 @@ func (m *companionManager) buildModel(w http.ResponseWriter, r *http.Request) {
 	m.mu.Lock()
 	session := m.session
 	m.mu.Unlock()
-	if session == nil || session.ctx.Err() != nil || !m.now().Before(session.expires) {
+	if session == nil || currentOnly && session.currentProject == nil || session.ctx.Err() != nil || !m.now().Before(session.expires) {
 		writeJSON(w, companionBuildModel{})
 		return
 	}

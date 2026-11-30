@@ -12,6 +12,7 @@ import (
 )
 
 func TestStudioVideoOptionsValidateBeforeProvider(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	bad := []studioVideoOptions{
 		{SourceID: "xai-api", ModelID: "grok-imagine-video-1.5", DurationSeconds: 16},
 		{SourceID: "xai-api", ModelID: "grok-imagine-video", Resolution: "1080p"},
@@ -90,8 +91,8 @@ func TestStudioVideoVeoEveryModelSendsLengthAndResolution(t *testing.T) {
 	}
 }
 
-func TestStudioVideoSubscriptionExplicitWithoutImageFlag(t *testing.T) {
-	t.Setenv(grokSubscriptionMediaFlag, "0")
+func TestStudioVideoSubscriptionExplicitOptIn(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	isolateGrokMediaCredentials(t, grokMediaTestSubscription)
 	found := false
 	for _, source := range studioVideoCapabilities().Sources {
@@ -100,7 +101,7 @@ func TestStudioVideoSubscriptionExplicitWithoutImageFlag(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Fatal("explicit subscription video hidden without image flag")
+		t.Fatal("enabled subscription video hidden")
 	}
 	calls := 0
 	mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {
@@ -111,7 +112,7 @@ func TestStudioVideoSubscriptionExplicitWithoutImageFlag(t *testing.T) {
 		return studioRecoveryResponse(200, "application/json", `{"request_id":"fixture-sub-video"}`), nil
 	})
 	if _, err := generateStudioSelectedVideo(context.Background(), studioVideoOptions{SourceID: "xai-subscription"}, "", "An orb moves", nil); err != nil || calls != 1 {
-		t.Fatalf("public explicit subscription video: %v calls%d", err, calls)
+		t.Fatalf("enabled subscription video: %v calls%d", err, calls)
 	}
 }
 
@@ -182,7 +183,7 @@ func TestStudioVideoKeyRoutesRequireAuthenticationAndDoNotReturnKey(t *testing.T
 }
 
 func TestStudioVideoSubscriptionLatestPreservesSelectedModelWithoutFallback(t *testing.T) {
-	t.Setenv(grokSubscriptionMediaFlag, "0")
+	t.Setenv(grokSubscriptionMediaFlag, "1")
 	isolateGrokMediaCredentials(t, grokMediaTestSubscription)
 	found := false
 	for _, source := range studioVideoCapabilities().Sources {
@@ -216,5 +217,140 @@ func TestStudioVideoSubscriptionLatestPreservesSelectedModelWithoutFallback(t *t
 	_, err := generateStudioSelectedVideo(context.Background(), studioVideoOptions{SourceID: "xai-subscription", ModelID: "grok-imagine-video-1.5", DurationSeconds: 3, Resolution: "1080p", AspectRatio: "9:16"}, "", "A tiny video", nil)
 	if err == nil || calls != 1 || strings.Contains(err.Error(), "private account detail") {
 		t.Fatalf("subscription failed unsafely or fell back: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestStudioVideoSubscriptionDisabledBeforeCredentialsOrProvider(t *testing.T) {
+	t.Setenv(grokSubscriptionMediaFlag, "")
+	previous := xAIMediaAuthFileCandidates
+	xAIMediaAuthFileCandidates = func() []string {
+		t.Fatal("disabled subscription inspected credentials")
+		return nil
+	}
+	t.Cleanup(func() { xAIMediaAuthFileCandidates = previous })
+	mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
+		t.Fatal("disabled subscription contacted a provider")
+		return nil, nil
+	})
+	ctx := context.Background()
+	options := studioVideoOptions{SourceID: "xai-subscription"}
+	for _, test := range []struct {
+		name string
+		call func() error
+	}{
+		{"normalization", func() error { _, err := normalizeStudioVideoOptions(options); return err }},
+		{"key resolution", func() error {
+			_, err := resolveStudioVideoKey(ctx, options.SourceID, "must-not-fallback", true)
+			return err
+		}},
+		{"subscription resolution", func() error { _, err := resolveStudioVideoSubscription(ctx); return err }},
+		{"subscription refresh", func() error { _, err := resolveStudioVideoSubscription(ctx, true); return err }},
+		{"generation", func() error {
+			_, err := generateStudioSelectedVideo(ctx, options, "must-not-fallback", "A tiny clip", nil)
+			return err
+		}},
+		{"polling", func() error {
+			_, err := pollStudioSelectedVideo(ctx, options, "must-not-fallback", "fixture-operation")
+			return err
+		}},
+		{"download", func() error {
+			_, err := downloadStudioSelectedVideo(ctx, options, "must-not-fallback", studioRecoveryURL)
+			return err
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if err := test.call(); !errors.Is(err, errGrokSubscriptionMediaDisabled) {
+				t.Fatalf("disabled subscription returned %v", err)
+			}
+		})
+	}
+}
+
+func TestStudioVideoSubscriptionCatalogFollowsReleaseGate(t *testing.T) {
+	for _, flag := range []string{"", "0", "1"} {
+		t.Run("flag="+flag, func(t *testing.T) {
+			t.Setenv(grokSubscriptionMediaFlag, flag)
+			isolateGrokMediaCredentials(t, grokMediaTestSubscription)
+			found := map[string]bool{}
+			for _, source := range studioVideoCapabilities().Sources {
+				found[source.ID] = true
+				if source.ID == "xai-subscription" && !source.Connected {
+					t.Fatal("enabled subscription lost its connected account")
+				}
+			}
+			if found["xai-subscription"] != (flag == "1") || !found["xai-api"] || !found["veo-api"] || !found[higgsfieldSourceID] {
+				t.Fatalf("incorrect video source availability: %#v", found)
+			}
+		})
+	}
+}
+
+func TestStudioVideoDisabledSubscriptionDoesNotFallBackToAPI(t *testing.T) {
+	for _, source := range []string{"xai-subscription", "", " xai-subscription "} {
+		t.Run("source="+source, func(t *testing.T) {
+			t.Setenv(grokSubscriptionMediaFlag, "")
+			isolateStudioProgress(t)
+			isolateGrokMediaCredentials(t, grokMediaTestSubscription)
+			t.Setenv("XAI_API_KEY", "must-not-spend-api-credits")
+			mockProjectIconProvider(t, func(*http.Request) (*http.Response, error) {
+				t.Fatal("disabled subscription fell back to a provider")
+				return nil, nil
+			})
+			w := httptest.NewRecorder()
+			body := studioRecoveryJSON(t, map[string]any{"generationId": "fixture-disabled-video", "prompt": "A tiny clip", "sourceId": source})
+			studioVideoGenerateHandler(w, studioProgressRequest(http.MethodPost, "/studio/videos/generate", body))
+			if w.Code != http.StatusPreconditionFailed || !strings.Contains(w.Body.String(), "subscription images and videos are disabled") || w.Header().Get(studioGenerationNotSubmittedHeader) != "true" {
+				t.Fatalf("disabled generation was not rejected before submission: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestStudioVideoDisabledSubscriptionKeepsExplicitAndLegacyAPIClients(t *testing.T) {
+	for _, source := range []string{"xai-api", "xai", ""} {
+		t.Run("source="+source, func(t *testing.T) {
+			t.Setenv(grokSubscriptionMediaFlag, "")
+			isolateStudioProgress(t)
+			isolateGrokMediaCredentials(t, grokMediaTestSubscription)
+			calls := 0
+			mockProjectIconProvider(t, func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/videos/generations" || r.Header.Get("Authorization") != "Bearer fixture-explicit-api-key" {
+					t.Fatal("API video used an unexpected credential or endpoint")
+				}
+				return studioRecoveryResponse(422, "application/json", `{"error":"fixture generation stopped"}`), nil
+			})
+			w := httptest.NewRecorder()
+			body := studioRecoveryJSON(t, map[string]any{"generationId": "fixture-api-video", "prompt": "A tiny clip", "sourceId": source, "apiKey": "fixture-explicit-api-key"})
+			studioVideoGenerateHandler(w, studioProgressRequest(http.MethodPost, "/studio/videos/generate", body))
+			if calls != 1 || w.Code != http.StatusBadGateway {
+				t.Fatalf("API video client was blocked or retried: calls=%d status=%d body=%s", calls, w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+func TestStudioVideoDisabledSubscriptionKeepsSavedRequestStatus(t *testing.T) {
+	isolateStudioRecovery(t)
+	t.Setenv(grokSubscriptionMediaFlag, "1")
+	id := "fixture-saved-subscription-video"
+	w := httptest.NewRecorder()
+	progress, ok := beginStudioProgress(w, studioProgressRequest(http.MethodPost, "/studio/videos/generate", ""), id, "video")
+	if !ok {
+		t.Fatal("could not create saved video request")
+	}
+	if err := progress.configure("Keep this saved prompt", "16:9", "", "xai-subscription", 5); err != nil {
+		t.Fatal(err)
+	}
+	if err := progress.operation("fixture-subscription-operation"); err != nil {
+		t.Fatal(err)
+	}
+	progress.failed(context.Background(), "Your request is saved.")
+	progress.finish()
+	t.Setenv(grokSubscriptionMediaFlag, "")
+	studioGenerations = newStudioProgressStore()
+	state, _ := readStudioRecoveryStatus(t, id)
+	if state.SourceID != "xai-subscription" || state.Prompt != "Keep this saved prompt" || state.Stage != "failed" {
+		t.Fatalf("disabled subscription lost saved progress: %#v", state)
 	}
 }

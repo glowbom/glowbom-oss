@@ -58,7 +58,7 @@ async function parseResponseError(response: Response): Promise<string> {
   }
 }
 
-async function requestJson<T>(input: RequestInfo | URL, init?: RequestInit): Promise<T> {
+export async function requestJson<T>(input: RequestInfo | URL, init?: RequestInit): Promise<T> {
   const response = await fetch(input, {
     ...init,
     headers: withServerAuthHeaders(init?.headers),
@@ -80,6 +80,9 @@ export interface CompanionPairing {
 
 export interface CompanionStatus {
   active: boolean;
+  supportsCurrentProject?: boolean;
+  scope?: 'current-project';
+  sharedProject?: { path: string; name: string };
   interfaces: { address: string; name: string }[];
   pairing?: CompanionPairing;
   jobs: CompanionBuildJob[];
@@ -128,6 +131,7 @@ export interface CompanionBuildJob {
   sessionID?: string;
   pendingMediaApproval?: OpenCodeMediaApproval;
   attachments?: { id: string; projectId: string; filename: string; mimeType: string; byteCount: number; width: number; height: number }[];
+  submittedFiles?: string[];
   resolvedDecisions?: { kind: 'permission' | 'question' | 'media'; id: string }[];
   status: string;
   output: string[];
@@ -139,10 +143,16 @@ export interface CompanionBuildJob {
 }
 
 export const companionApi = {
+  getProjectBuilds(path: string, recover: boolean, finished: string[], signal: AbortSignal): Promise<{ path: string; jobs: CompanionBuildJob[]; unchanged?: string[] }> {
+    const search = new URLSearchParams({ path });
+    if (recover) search.set('recover', '1');
+    if (finished.length) search.set('finished', finished.join(','));
+    return requestJson(`${API_PREFIX}/companion/builds?${search}`, { signal, cache: 'no-store' });
+  },
   getStatus(signal?: AbortSignal): Promise<CompanionStatus> {
     return requestJson(`${API_PREFIX}/companion`, { signal, cache: 'no-store' });
   },
-  enable(payload: { address?: string; projectPaths: string[] }, signal?: AbortSignal): Promise<CompanionStatus> {
+  enable(payload: { address?: string; projectPaths: string[]; scope?: 'current-project'; model?: string }, signal?: AbortSignal): Promise<CompanionStatus> {
     return requestJson(`${API_PREFIX}/companion`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload), signal, cache: 'no-store',
@@ -162,7 +172,7 @@ export const companionApi = {
       body: JSON.stringify(payload), signal, cache: 'no-store',
     });
   },
-  respondToBuild(payload: { jobId: string; kind: 'permission' | 'question'; id: string; response?: 'once' | 'all' | 'reject'; answer?: string; answers?: string[][]; answerByQuestionID?: Record<string, string[]> }, signal?: AbortSignal): Promise<CompanionStatus> {
+  respondToBuild(payload: { jobId: string; kind: 'permission' | 'question'; id: string; response?: OpenCodePermissionRespondRequest['response']; answer?: string; answers?: string[][]; answerByQuestionID?: Record<string, string[]> }, signal?: AbortSignal): Promise<CompanionStatus> {
     return requestJson(`${API_PREFIX}/companion/respond`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload), signal, cache: 'no-store',
@@ -174,10 +184,14 @@ export const companionApi = {
       body: JSON.stringify({ jobId }), signal, cache: 'no-store',
     });
   },
+  getBuildModel(projectPath: string, signal?: AbortSignal): Promise<CompanionBuildModel> {
+    const search = new URLSearchParams({ projectPath, scope: 'current-project' });
+    return requestJson(`${API_PREFIX}/companion/build-model?${search}`, { signal, cache: 'no-store' });
+  },
   setBuildModel(projectPath: string, model: string, signal?: AbortSignal, expectedRevision?: number): Promise<CompanionBuildModel> {
     return requestJson(`${API_PREFIX}/companion/build-model`, {
       method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ projectPath, model, ...(expectedRevision === undefined ? {} : { expectedRevision }) }), signal, cache: 'no-store',
+      body: JSON.stringify({ projectPath, scope: 'current-project', model, ...(expectedRevision === undefined ? {} : { expectedRevision }) }), signal, cache: 'no-store',
     });
   },
 };
@@ -235,6 +249,14 @@ export const openCodeApi = {
   async getProject(projectPath: string): Promise<OpenCodeProjectEnvelope> {
     const search = new URLSearchParams({ path: projectPath });
     return requestJson<OpenCodeProjectEnvelope>(`${API_PREFIX}/opencode/project?${search.toString()}`);
+  },
+
+  async openFolder(path: string): Promise<OpenCodeProjectEnvelope> {
+    return requestJson<OpenCodeProjectEnvelope>(`${API_PREFIX}/opencode/project/open-folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
   },
 
   async getProjectHistory(projectPath: string): Promise<OpenCodeProjectHistoryResponse> {

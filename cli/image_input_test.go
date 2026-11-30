@@ -67,11 +67,65 @@ func TestParseImageOptionsRejectInvalidInput(t *testing.T) {
 	}
 }
 
+func TestParseImageOptionsHostedModels(t *testing.T) {
+	for _, source := range []string{"flux", "nano-banana", "nano-banana-2-lite", "gpt-image-2.5-flare", grokImageSource} {
+		t.Run(source, func(t *testing.T) {
+			opts, err := parseImageOptions([]string{"a small boat", "--source", strings.ToUpper(source)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := prepareImageRequest(context.Background(), nil, opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if opts.Source != source || body["source"] != source || body["outputFormat"] != "png" {
+				t.Fatalf("source or format changed: options=%#v body=%#v", opts, body)
+			}
+		})
+	}
+}
+
+func TestNewImageModelsValidateOptionsBeforeIO(t *testing.T) {
+	for _, source := range []string{"nano-banana-2-lite", "gpt-image-2.5-flare"} {
+		for _, option := range []string{"--format=jpg", "--format=webp", "--quality=high", "--request-id=short", "--request-id=invalid/id", "--request-id=" + strings.Repeat("x", 129)} {
+			if _, err := parseImageOptions([]string{"boat", "--source", source, option}); err == nil {
+				t.Errorf("accepted unsupported %s for %s", option, source)
+			}
+		}
+		for _, requestID := range []string{"resume_1", "77f58614-5994-4b68-98d9-db204e50abce", strings.Repeat("x", 128)} {
+			opts, err := parseImageOptions([]string{"boat", "--source", source, "--request-id", requestID})
+			if err != nil {
+				t.Fatal(err)
+			}
+			body, err := prepareImageRequest(context.Background(), nil, opts)
+			if err != nil || body["requestId"] != requestID {
+				t.Fatalf("request ID not preserved: body=%#v err=%v", body, err)
+			}
+		}
+	}
+	for _, source := range []string{"flux", "nano-banana", grokImageSource} {
+		if _, err := parseImageOptions([]string{"boat", "--source", source, "--request-id=resume_1"}); err == nil {
+			t.Errorf("accepted request ID for non-resumable source %s", source)
+		}
+	}
+	if _, err := parseImageOptions([]string{"boat", "--source=nano-banana-2-lite", "--request-id=resume_1", "--request-id=resume_2"}); err == nil {
+		t.Fatal("accepted duplicate request ID")
+	}
+	for _, option := range []string{"--format=jpg", "--format=webp", "--quality=high"} {
+		if _, err := parseImageOptions([]string{"boat", "--source", grokImageSource, option}); err == nil {
+			t.Errorf("accepted unsupported Grok option %s", option)
+		}
+	}
+}
+
 func TestImageReferenceCountsBeforeIO(t *testing.T) {
 	for _, tc := range []struct {
 		source, quality string
 		limit           int
-	}{{"flux", "fast", 5}, {"flux", "high", 8}, {"nano-banana", "fast", 8}} {
+	}{
+		{"flux", "fast", 5}, {"flux", "high", 8}, {"nano-banana", "fast", 8},
+		{"nano-banana-2-lite", "fast", 8}, {"gpt-image-2.5-flare", "fast", 8}, {grokImageSource, "fast", 5},
+	} {
 		opts := imageOptions{Prompt: "boat", Format: "png", Source: tc.source, Quality: tc.quality}
 		for i := 0; i < tc.limit; i++ {
 			opts.References = append(opts.References, "file-that-does-not-exist")

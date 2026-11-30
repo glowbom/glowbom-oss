@@ -40,12 +40,12 @@ export const studioImageModels: readonly StudioImageModel[] = [
   { ...basic, sourceId: 'openai-subscription', id: 'gpt-image-2', name: 'GPT Image 2', aspectRatios: ['1:1', '16:9', '9:16'], resolutions: [], defaultResolution: '' },
   { ...basic, sourceId: 'glowbom-api', id: 'flux', name: 'FLUX', resolutions: [], defaultResolution: '', aspectRatios: [], defaultAspectRatio: '' },
 ];
+// Subscription media must be explicitly advertised by the backend.
 export const studioImageSources: readonly StudioImageSource[] = [
-  ...['gemini-api', 'xai-api', 'openai-api', 'openai-subscription', 'glowbom-api'].map((id) => ({ id, name: studioProviderName(id), connected: false,
-    ...(id === 'openai-subscription' ? { notice: 'Your ChatGPT connection supports one image model. Use an OpenAI API key for other models.' } : id === 'glowbom-api' ? { notice: 'Your Glowbom account generates images with FLUX. Other models require a provider API key.' } : {}),
+  ...['gemini-api', 'xai-api', 'openai-api', 'glowbom-api'].map((id) => ({ id, name: studioProviderName(id), connected: false,
+    ...(id === 'glowbom-api' ? { notice: 'Your Glowbom account generates images with FLUX. Other models require a provider API key.' } : {}),
     models: studioImageModels.filter((model) => model.sourceId === id),
   })),
-  { id: 'xai-subscription', name: studioProviderName('xai-subscription'), connected: false, notice: 'Media access and limits depend on your Grok account; allowance or purchased credits may apply.', models: studioImageModels.filter((model) => model.sourceId === 'xai-api').map((model) => ({ ...model, sourceId: 'xai-subscription', pricesUSD: undefined, pricesByQualityUSD: undefined })) },
 ];
 
 export function studioImageModel(sourceId: string, modelId = '', sources: readonly StudioImageSource[] = studioImageSources): StudioImageModel | undefined {
@@ -54,7 +54,8 @@ export function studioImageModel(sourceId: string, modelId = '', sources: readon
 }
 
 export function normalizeStudioImageOptions(value: Partial<StudioImageOptions>, sources: readonly StudioImageSource[] = studioImageSources): StudioImageOptions {
-  const source = sources.find((candidate) => candidate.id === value.sourceId) || sources[0];
+  // An unavailable saved source must not silently become a paid API request.
+  const source = value.sourceId ? sources.find((candidate) => candidate.id === value.sourceId) : sources[0];
   const model = source ? studioImageModel(source.id, value.modelId, sources) : undefined;
   if (!source || !model) return { sourceId: value.sourceId || '', modelId: value.modelId || '', aspectRatio: value.aspectRatio || '', resolution: value.resolution || '', quality: value.quality || '' };
   const aspectRatio = model.aspectRatios.includes(value.aspectRatio || '') ? value.aspectRatio! : model.defaultAspectRatio;

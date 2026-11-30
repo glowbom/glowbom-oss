@@ -20,6 +20,7 @@ var errLiveAppNotInstalled = errors.New("Glowbom Live is not installed")
 
 type liveAppTarget struct {
 	executable string
+	version    string
 }
 
 type liveAppService struct {
@@ -82,7 +83,7 @@ func (s *liveAppService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		_ = json.NewEncoder(w).Encode(map[string]any{"installed": err == nil, "platform": s.platform, "launchSupported": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{"installed": err == nil, "version": target.version, "platform": s.platform, "launchSupported": true})
 		return
 	}
 	if err != nil {
@@ -97,7 +98,7 @@ func (s *liveAppService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case <-s.done:
 			s.done = nil
 		default:
-			fail(http.StatusConflict, "already_running", "Glowbom Live is already open. Close it and try again to connect automatically.")
+			fail(http.StatusConflict, "already_running", "Glowbom Live is already open. Quit it and try again.")
 			return
 		}
 	}
@@ -107,15 +108,16 @@ func (s *liveAppService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if running {
-		fail(http.StatusConflict, "already_running", "Glowbom Live is already open. Close it and try again to connect automatically.")
+		fail(http.StatusConflict, "already_running", "Glowbom Live is already open. Quit it and try again.")
 		return
 	}
-	// The token is handed to this one child process, never arguments, links, or logs.
-	environment := append(liveAppBaseEnvironment(os.Environ()),
-		"GLOWBOM_SERVER_TOKEN="+token,
-		"GLOWBOM_BACKEND_URL="+backendURL,
-		"GLOWBOM_LIVE_AUTOSTART=1",
-	)
+	environment := liveAppBaseEnvironment(os.Environ())
+	if r.URL.Path == "/live/app/world" {
+		environment = append(environment, "GLOWBOM_LIVE_START=world")
+	} else {
+		// Only the connected office receives the local backend credentials.
+		environment = append(environment, "GLOWBOM_SERVER_TOKEN="+token, "GLOWBOM_BACKEND_URL="+backendURL, "GLOWBOM_LIVE_AUTOSTART=1")
+	}
 	done, err := s.start(target, environment)
 	if err != nil {
 		fail(http.StatusServiceUnavailable, "launch_failed", "Could not open Glowbom Live. Try again.")
@@ -160,7 +162,7 @@ func discoverLiveApp(ctx context.Context) (liveAppTarget, error) {
 	}
 	// Only normal installed locations are inspected. Requests cannot provide paths.
 	for _, app := range []string{"/Applications/Glowbom Live.app", filepath.Join(home, "Applications", "Glowbom Live.app")} {
-		target, err := inspectLiveApp(ctx, app, liveAppBundleExecutable)
+		target, err := inspectLiveApp(ctx, app, liveAppBundleValue)
 		if err == nil {
 			return target, nil
 		}
@@ -171,7 +173,7 @@ func discoverLiveApp(ctx context.Context) (liveAppTarget, error) {
 	return liveAppTarget{}, errLiveAppNotInstalled
 }
 
-func inspectLiveApp(ctx context.Context, app string, readExecutable func(context.Context, string) (string, error)) (liveAppTarget, error) {
+func inspectLiveApp(ctx context.Context, app string, readValue func(context.Context, string, string) (string, error)) (liveAppTarget, error) {
 	root, err := filepath.EvalSymlinks(app)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -184,7 +186,7 @@ func inspectLiveApp(ctx context.Context, app string, readExecutable func(context
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 1024*1024 {
 		return liveAppTarget{}, errLiveAppNotInstalled
 	}
-	name, err := readExecutable(ctx, plist)
+	name, err := readValue(ctx, plist, "CFBundleExecutable")
 	if err != nil {
 		return liveAppTarget{}, err
 	}
@@ -203,11 +205,16 @@ func inspectLiveApp(ctx context.Context, app string, readExecutable func(context
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 		return liveAppTarget{}, errLiveAppNotInstalled
 	}
-	return liveAppTarget{executable: executable}, nil
+	version, versionErr := readValue(ctx, plist, "CFBundleShortVersionString")
+	version = strings.TrimSpace(version)
+	if versionErr != nil || len(version) > 64 || strings.ContainsAny(version, "\r\n") {
+		version = ""
+	}
+	return liveAppTarget{executable: executable, version: version}, nil
 }
 
-func liveAppBundleExecutable(ctx context.Context, plist string) (string, error) {
-	cmd := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", "CFBundleExecutable", "raw", "-o", "-", plist)
+func liveAppBundleValue(ctx context.Context, plist string, key string) (string, error) {
+	cmd := exec.CommandContext(ctx, "/usr/bin/plutil", "-extract", key, "raw", "-o", "-", plist)
 	cmd.Env = liveAppBaseEnvironment(os.Environ())
 	output, err := cmd.Output()
 	return string(output), err

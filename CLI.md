@@ -6,45 +6,47 @@ Terminal-first CLI for Glowbom OSS. Starts the Go backend and web UI, opens the 
 
 ### From GitHub Releases
 
+On macOS, Linux, or WSL, install Glowbom for your account:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | sh
 ```
 
-Or set a custom install directory:
+The default command directory is `~/.local/bin`. If that directory is missing
+from your PATH, follow the installer's instructions. Then run `glowbom start`.
+To choose another directory for the command:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | GLOWBOM_INSTALL_DIR="$HOME/.local/bin" sh
+curl -fsSL https://raw.githubusercontent.com/glowbom/glowbom-oss/main/scripts/install.sh | GLOWBOM_INSTALL_DIR="$HOME/bin" sh
 ```
 
 ### Build from source
 
-```sh
-cd cli
-go build -o glowbom .
-```
+From the OSS root, run `sh scripts/install.sh --from-source`. This uses
+the code in your checkout. Keep the checkout in place.
 
 ## Commands
 
 ### `glowbom start`
 
-Start the backend, web UI, and open the browser from a local Glowbom OSS checkout.
+Start the local backend and open the web interface in your browser.
 
 ```sh
-glowbom start                    # Start Glowbom OSS from the current checkout
+glowbom start                    # Launch from any folder after installation
 glowbom start /path/to/project   # Start Glowbom OSS and print a project path hint
 ```
 
 What it does:
-1. Starts the Go backend (`go run .` in `backend/`)
-2. Runs `bun install` in `web/` if `node_modules/` is missing
-3. Reclaims ports `4569` and `4572` if they are already occupied by a previous Glowbom OSS run
+1. Checks that the selected local ports are free
+2. Builds and starts the Go backend
+3. Runs `bun install` in `web/` if `node_modules/` is missing
 4. Starts the web dev server (`bun run dev` in `web/`)
 5. Waits for the web server to be ready, then opens the browser
 6. If a project path is given, prints the path so you can load it in the UI
 
 Port checks consider only listening servers. Browser or editor connections left
-over from a previous run do not block startup. An existing Glowbom server is
-restarted automatically; an unrecognized server is left running.
+over from a previous run do not block startup. If another server owns one of
+the ports, stop that server or choose different ports.
 
 Press Ctrl+C to stop both servers.
 
@@ -52,7 +54,8 @@ Press Ctrl+C to stop both servers.
 - If a positional arg is given and it is an existing directory, it is treated as the project path
 - If it is not an existing directory, the command exits with an error
 
-**Finding the Glowbom OSS root:** The CLI looks for sibling `backend/` and `web/` directories relative to the binary location or the current working directory and its parent directories.
+The installed CLI finds its backend and web files beside its executable. When
+you run the CLI directly from source, it can find them in the checkout.
 
 ### `glowbom doctor`
 
@@ -62,7 +65,8 @@ Check that required tools are installed.
 glowbom doctor
 ```
 
-Checks for: `go` (required), `bun` (required), `opencode` (required), and a local Glowbom OSS checkout with sibling `backend/` and `web/` directories. Returns exit code 1 if required dependencies are missing.
+The command looks for Go, Bun, a supported coding agent, and the OSS runtime.
+It returns exit code 1 if a required dependency is missing.
 
 ### `glowbom version`
 

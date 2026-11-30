@@ -4,10 +4,67 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
+
+func TestCompanionBackgroundRecoveryDoesNotDelayHealth(t *testing.T) {
+	t.Setenv("GLOWBOM_STUDIO_DIR", t.TempDir())
+	manager := newCompanionManager(http.NotFoundHandler())
+	t.Cleanup(manager.Shutdown)
+	// Hold discovery to represent a large or slow native project library.
+	studioProjectMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			studioProjectMu.Unlock()
+		}
+	}()
+	started := make(chan (<-chan struct{}), 1)
+	go func() { started <- manager.startRecentRunRecovery() }()
+	var done <-chan struct{}
+	select {
+	case done = <-started:
+	case <-time.After(time.Second):
+		t.Fatal("project recovery blocked server startup")
+	}
+	select {
+	case <-done:
+		t.Fatal("recovery completed while project discovery was blocked")
+	default:
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/healthz", glowbomHealthHandler)
+	response := httptest.NewRecorder()
+	withGlowbomSecurity(mux).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	var health glowbomHealthResponse
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &health) != nil || !health.OK {
+		t.Fatal("health was unavailable during project recovery")
+	}
+	manager.Shutdown()
+	studioProjectMu.Unlock()
+	locked = false
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("project recovery did not finish after shutdown")
+	}
+}
+
+func TestCompanionCanceledRecoveryDoesNotReadRegistry(t *testing.T) {
+	manager := newCompanionManager(http.NotFoundHandler())
+	manager.Shutdown()
+	studioProjectMu.Lock()
+	defer studioProjectMu.Unlock()
+	select {
+	case <-manager.startRecentRunRecovery():
+	case <-time.After(time.Second):
+		t.Fatal("canceled recovery waited for the project registry")
+	}
+}
 
 func TestCompanionStartupDoesNotReadStudioMedia(t *testing.T) {
 	for _, scenario := range []struct {

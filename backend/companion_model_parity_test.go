@@ -49,24 +49,41 @@ func TestCompanionModelCatalogMatchesConfiguredDesktopConnections(t *testing.T) 
 		t.Fatal(err)
 	}
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/config/providers" {
+			writeJSON(w, map[string]any{"providers": []any{}})
+			return
+		}
 		if r.URL.Path != "/provider" {
 			t.Errorf("unexpected catalog request %s", r.URL.Path)
 		}
-		io.WriteString(w, `{"connected":["provider","opencode"],"all":[{"id":"provider","name":"Connected provider","models":{"code":{"tool_call":true},"chat-only":{"tool_call":false}}},{"id":"opencode","name":"OpenCode Zen","models":{"build-only":{"tool_call":true}}},{"id":"disconnected","models":{"hidden":{"tool_call":true}}}]}`)
+		io.WriteString(w, `{"connected":["provider","opencode","opencode-go"],"all":[
+			{"id":"provider","name":"Connected provider","models":{"code":{"tool_call":true},"chat-only":{"tool_call":false}}},
+			{"id":"opencode","name":"OpenCode Zen","models":{"shared-model":{"tool_call":true}}},
+			{"id":"opencode-go","name":"OpenCode","models":{"shared-model":{"tool_call":true}}},
+			{"id":"disconnected","models":{"hidden":{"tool_call":true}}}]}`)
 	}))
 	defer provider.Close()
 	service := &chatService{directory: t.TempDir(), serverURL: provider.URL, client: provider.Client(), prepare: func() error { return nil }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/chat/models", service.modelsHandler)
 	s := testCompanion(t, mux)
+	shared := sharedCompanionProject(t, s)
+	current, err := selectedCompanionProject([]string{shared.path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	buildModels := []string{"acp/acp-1", "acp/acp-2", "acp/acp-3", "codex/future-primary", "codex/future-secondary", "cursor/auto", "opencode-go/shared-model", "opencode/shared-model", "provider/code"}
 	for _, test := range []struct {
-		path string
-		want []string
+		name, path string
+		project    *companionCurrentProject
+		want       []string
 	}{
-		{"/models", []string{"acp/acp-1", "acp/acp-2", "acp/acp-3", "codex/future-primary", "codex/future-secondary", "cursor/auto", "opencode/build-only", "provider/code"}},
-		{"/chat/models", []string{"codex/future-primary", "codex/future-secondary", "provider/chat-only", "provider/code"}},
+		{"Desktop build models", "/models", nil, buildModels},
+		{"Desktop chat models", "/chat/models", nil, []string{"codex/future-primary", "codex/future-secondary", "opencode-go/shared-model", "provider/chat-only", "provider/code"}},
+		{"OSS project build models", "/models", current, buildModels},
 	} {
-		t.Run(test.path, func(t *testing.T) {
+		t.Run(test.name, func(t *testing.T) {
+			s.currentProject = test.project
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, companionRequest(s, http.MethodGet, test.path, ""))
 			var response struct {
@@ -78,6 +95,16 @@ func TestCompanionModelCatalogMatchesConfiguredDesktopConnections(t *testing.T) 
 			ids := []string{}
 			for _, model := range response.Models {
 				ids = append(ids, model.ID)
+				switch model.ID {
+				case "opencode/shared-model":
+					if model.Provider != "OpenCode Console" {
+						t.Errorf("Console provider = %q", model.Provider)
+					}
+				case "opencode-go/shared-model":
+					if model.Provider != "OpenCode Go" {
+						t.Errorf("Go provider = %q", model.Provider)
+					}
+				}
 				if model.ID == "codex/future-primary" && (!model.Images || !reflect.DeepEqual(model.ReasoningEfforts, []string{"low", "high"}) || model.DefaultReasoningEffort != "high") {
 					t.Fatal("Codex public capabilities changed", model)
 				}

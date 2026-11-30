@@ -73,7 +73,7 @@ func bookOpenCodeModels(ctx context.Context, service *chatService) ([]chatModel,
 				name = id
 			}
 			low, hasLow := model.Variants["low"]
-			models = append(models, chatModel{ID: fullID, Name: name, Provider: provider.Name, LowEffort: hasLow && !low.Disabled})
+			models = append(models, chatModel{ID: fullID, Name: name, Provider: provider.Name, LowEffort: hasLow && !low.Disabled, Connection: modelConnection(fullID, "")})
 		}
 	}
 	sort.Slice(models, func(i, j int) bool { return models[i].ID < models[j].ID })
@@ -86,8 +86,9 @@ func bookConnectedModels(ctx context.Context, service *chatService) ([]chatModel
 		err    error
 	}
 	results := make(chan result, 2)
+	loadCodex := codexLoadChatModels
 	go func() { models, err := bookOpenCodeModels(ctx, service); results <- result{models, err} }()
-	go func() { models, err := codexLoadChatModels(ctx); results <- result{models, err} }()
+	go func() { models, err := loadCodex(ctx); results <- result{models, err} }()
 	models := []chatModel{}
 	var firstErr error
 collect:
@@ -120,6 +121,13 @@ collect:
 
 func resolveBookModel(ctx context.Context, service *chatService, buildModel, override string, preferences bookWritingPreferences) (chatModel, error) {
 	selected := override
+	if selected == "" {
+		shared, err := modelSelectionForContext(ctx)
+		if err != nil {
+			return chatModel{}, errors.New("Could not read the shared model choice. Reopen model settings and try again.")
+		}
+		selected = shared.SharedModel
+	}
 	if selected == "" {
 		selected = preferences.Model
 	}
@@ -158,10 +166,12 @@ func projectBookModelsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	models, err := bookConnectedModels(ctx, newChatService(path, ""))
+	service := newChatService(path, "")
+	models, err := bookConnectedModels(ctx, service)
 	if err != nil {
 		http.Error(w, chatFailureMessage(err, ""), bookGenerationHTTPStatus(err))
 		return
 	}
+	service.annotateModelConnections(ctx, models)
 	writeJSON(w, map[string]any{"models": models})
 }

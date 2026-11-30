@@ -158,8 +158,13 @@ func (s *companionSession) buildTargetCatalog(w http.ResponseWriter, r *http.Req
 			seen[id] = true
 		}
 	}
-	if len(selected) == 0 && allowed["prototype"] {
-		selected = append(selected, "prototype")
+	if len(selected) == 0 {
+		switch {
+		case allowed["folder"]:
+			selected = append(selected, "folder")
+		case allowed["prototype"]:
+			selected = append(selected, "prototype")
+		}
 	}
 	editors, err := s.projectEditors(r.Context(), project)
 	if err != nil {
@@ -194,6 +199,9 @@ func (s *companionSession) openProject(w http.ResponseWriter, r *http.Request, p
 		if err := companionValidateBuildTargets(project.path, []string{input.Target}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
+		}
+		if input.Target == "folder" {
+			input.Target = ""
 		}
 	}
 	_, err = s.projectTools(r.Context(), previewRequest{Path: project.path, ProjectRoot: input.Target == "", Target: input.Target, Editor: input.Editor, Action: "open"})

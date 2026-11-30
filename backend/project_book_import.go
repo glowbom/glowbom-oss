@@ -94,7 +94,11 @@ func syncProjectBook(root *os.Root, book *projectBook) error {
 func collectBookImports(root *os.Root) ([]bookImport, []string) {
 	imports := []bookImport{}
 	warnings := []string{}
-	for _, source := range []struct{ path, kind string }{{"history", "build"}, {".glowbom/prototypes", "prototype"}} {
+	descriptor, err := readProjectDescriptor(root.Name())
+	if err != nil {
+		return nil, []string{"Could not read the project descriptor to find its history."}
+	}
+	for _, source := range []struct{ path, kind string }{{buildHistoryDirectory(descriptor.Kind), "build"}, {".glowbom/prototypes", "prototype"}} {
 		dirs, err := bookDirs(root, source.path, projectBookEntryLimit)
 		if errors.Is(err, os.ErrNotExist) {
 			continue

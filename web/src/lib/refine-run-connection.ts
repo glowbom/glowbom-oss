@@ -11,6 +11,7 @@ export class RefineRunConnection {
   connected = false;
   terminal = false;
   terminalStatus = '';
+  polledCompletion: CompanionBuildJob | null = null;
   detached = false;
   private disposed = false;
   private stopRequested = false;
@@ -40,6 +41,7 @@ export class RefineRunConnection {
 
   complete(status = ''): void {
     this.terminal = true;
+    this.polledCompletion = null;
     if (status) this.terminalStatus = status;
     this.connected = false;
     if (!this.disposed) this.actions.onStopping(false);

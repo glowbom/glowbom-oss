@@ -1,0 +1,57 @@
+.oss-phone-dialog {
+  box-sizing: border-box;
+  width: min(448px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 0;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  background: var(--surface);
+  box-shadow: 0 24px 80px #0003;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.oss-phone-dialog::backdrop { background: #0006; }
+.oss-phone-dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 16px 4px 24px;
+  gap: 12px;
+}
+.oss-phone-dialog h2 { margin: 0; font-size: 1.25rem; }
+.oss-phone-body, .oss-phone-dialog label, .oss-phone-request, .oss-phone-project {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.oss-phone-body { padding: 4px 24px 24px; font-size: .9375rem; line-height: 1.5; }
+.oss-phone-dialog p { margin: 0; color: var(--muted); }
+.oss-phone-dialog strong { color: var(--text); }
+.oss-phone-dialog [role="alert"] { color: var(--danger); }
+.oss-phone-dialog [role="status"]:empty, .oss-phone-requests:empty { display: none; }
+.oss-phone-dialog button, .oss-phone-dialog select {
+  box-sizing: border-box;
+  min-height: 48px;
+  max-width: 100%;
+  padding: 8px 14px;
+  border: 1px solid var(--border-accent);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.oss-phone-dialog button { justify-self: start; cursor: pointer; }
+.oss-phone-dialog button:disabled { opacity: .6; cursor: default; }
+.oss-phone-dialog button:hover:not(:disabled) { background: var(--surface-soft); }
+.oss-phone-dialog .oss-phone-primary { background: var(--text); color: var(--surface); border-color: var(--text); }
+.oss-phone-dialog .oss-phone-primary:hover:not(:disabled) { background: var(--text); opacity: .85; }
+.oss-phone-dialog .oss-phone-close { flex: none; width: 48px; padding: 0; display: grid; place-items: center; border: 0; }
+.oss-phone-dialog :focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.oss-phone-project, .oss-phone-request { padding: 14px; border: 1px solid var(--border); border-radius: 12px; }
+.oss-phone-project { gap: 3px; background: var(--surface-soft); }
+.oss-phone-project span { color: var(--muted); font-size: .875rem; }
+.oss-phone-requests { display: grid; gap: 12px; }
+.oss-phone-code { font-family: ui-monospace, monospace; font-size: 1.65rem; font-weight: 600; letter-spacing: .16em; line-height: 1.25; }
+.oss-phone-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -163,6 +163,7 @@ func TestCodexChatReasoningEffortSelection(t *testing.T) {
 }
 
 func TestCodexBuildPreservesHistoryAndIsolatesSession(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	for _, previousSession := range []string{"ses_opencode", "cursor-abc", "codex:thread-resume"} {
 		t.Run(previousSession, func(t *testing.T) {
 			project := t.TempDir()
@@ -556,8 +557,8 @@ func TestFourAgentsHaveIndependentBuildLanes(t *testing.T) {
 	w := httptest.NewRecorder()
 	body, _ := json.Marshal(OpenCodeAgentRequest{ProjectPath: project.path, AgentDriver: "claude-code", Instructions: "Duplicate"})
 	handler(w, registryLocalRequest(http.MethodPost, "/opencode/refine", string(body)))
-	if w.Code != http.StatusConflict || len(m.runSnapshots(true)) != 4 {
-		t.Fatal("Claude Code lane did not preserve other worker cards", w.Code, len(m.runSnapshots(true)))
+	if w.Code != http.StatusConflict || len(m.runSnapshots(nil)) != 4 {
+		t.Fatal("Claude Code lane did not preserve other worker cards", w.Code, len(m.runSnapshots(nil)))
 	}
 	var claudeJob *companionJob
 	for _, job := range m.runList() {

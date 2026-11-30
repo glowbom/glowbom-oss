@@ -164,6 +164,47 @@ func TestV2EventsKeepSessionAndPartIdentity(t *testing.T) {
 	}
 }
 
+func TestV2EventsSeparateReasoningAndTextAtSameOrdinal(t *testing.T) {
+	state := openCodeEventState{parts: map[string]map[string]any{}}
+	var reasoningID, textID string
+	for _, event := range []struct{ kind, value, wantKind, wantText string }{
+		{"session.reasoning.started", ``, "reasoning", ""},
+		{"session.reasoning.delta", `,"delta":"Planning"`, "reasoning", "Planning"},
+		{"session.text.started", ``, "text", ""},
+		{"session.text.delta", `,"delta":"<!doctype html>"`, "text", "<!doctype html>"},
+		{"session.reasoning.ended", `,"text":"Planning complete"`, "reasoning", "Planning complete"},
+		{"session.text.delta", `,"delta":"<html>"`, "text", "<!doctype html><html>"},
+	} {
+		frames := state.translate([]byte(`{"type":"` + event.kind + `","data":{"sessionID":"ses_fixture","assistantMessageID":"msg_fixture","ordinal":0` + event.value + `}}`))
+		if len(frames) != 1 {
+			t.Fatalf("%s emitted %d frames", event.kind, len(frames))
+		}
+		part := frames[0]["properties"].(map[string]any)["part"].(map[string]any)
+		if part["type"] != event.wantKind || part["text"] != event.wantText || part["sessionID"] != "ses_fixture" || part["messageID"] != "msg_fixture" {
+			t.Fatalf("%s mixed text and reasoning: %#v", event.kind, part)
+		}
+		if event.wantKind == "reasoning" {
+			reasoningID = part["id"].(string)
+		} else {
+			textID = part["id"].(string)
+		}
+	}
+	if textID == reasoningID {
+		t.Fatal("text and reasoning have the same part identity")
+	}
+}
+
+func TestV2EventsContinueAfterOversizedInput(t *testing.T) {
+	stream := "data: {\"type\":\"session.message.content.updated\",\"data\":{\"sessionID\":\"other\",\"content\":\"" + strings.Repeat("x", maxOpenCodeEventLineBytes) + "\"}}\n\n" +
+		"data: {\"type\":\"session.text.delta\",\"data\":{\"sessionID\":\"ses_fixture\",\"assistantMessageID\":\"msg_fixture\",\"ordinal\":0,\"delta\":\"partial code\"}}\n\n"
+	body := translateOpenCodeEvents(io.NopCloser(strings.NewReader(stream)))
+	defer body.Close()
+	data, err := io.ReadAll(body)
+	if err != nil || !strings.Contains(string(data), `"text":"partial code"`) {
+		t.Fatalf("V2 stopped after unrelated large input: %s, %v", data, err)
+	}
+}
+
 func TestV2ProviderCatalogKeepsModelsAndVariants(t *testing.T) {
 	t.Setenv("GLOWBOM_CURSOR_BIN", "/nonexistent/glowbom-cursor-fixture")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

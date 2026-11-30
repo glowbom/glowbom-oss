@@ -9,9 +9,56 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+func TestCompanionRestoredRunNeverReplacesLiveIdentity(t *testing.T) {
+	m := newCompanionManager(http.NotFoundHandler())
+	t.Cleanup(m.Shutdown)
+	for i := 0; i < 50; i++ {
+		id := randomUUIDString()
+		live := &companionJob{id: id, kind: "build", status: "running", instructions: "New live build"}
+		restored := &companionJob{id: id, kind: "build", status: "failed", instructions: "Older saved snapshot"}
+		start := make(chan struct{})
+		var workers sync.WaitGroup
+		workers.Add(2)
+		go func() {
+			defer workers.Done()
+			<-start
+			m.registerRun(live)
+		}()
+		go func() {
+			defer workers.Done()
+			<-start
+			m.registerRestoredRun(restored)
+		}()
+		close(start)
+		workers.Wait()
+		if m.run(id) != live {
+			t.Fatal("background recovery replaced a live build")
+		}
+	}
+}
+
+func TestCompanionCanceledRecoveryDoesNotRegisterSavedRuns(t *testing.T) {
+	m := newCompanionManager(http.NotFoundHandler())
+	t.Cleanup(m.Shutdown)
+	project := sharedCompanionProject(t, testCompanion(t, m.api))
+	live := m.newRun(project, "desktop", OpenCodeAgentRequest{Instructions: "Keep this live build", AgentDriver: "cursor", Model: "auto"})
+	m.loadProjectRuns(project.path)
+	if m.run(live.id) != live || live.snapshot(true)["status"] != "running" {
+		t.Fatal("reading a saved snapshot replaced its live build")
+	}
+	restored := newCompanionManager(http.NotFoundHandler())
+	restored.Shutdown()
+	restored.loadProjectRuns(project.path)
+	restored.registerRestoredRun(&companionJob{id: live.id, kind: "build", status: "failed"})
+	if len(restored.runList()) != 0 {
+		t.Fatal("recovery registered a saved build after shutdown")
+	}
+}
 
 func registryLocalRequest(method, path, body string) *http.Request {
 	r := httptest.NewRequest(method, "http://127.0.0.1"+path, strings.NewReader(body))

@@ -93,6 +93,7 @@ func postProjectIcon(t *testing.T, req projectIconRequest) *httptest.ResponseRec
 }
 
 func TestProjectIconSourcesPreferSubscriptionWithoutExposingCredentials(t *testing.T) {
+	t.Setenv(chatGPTSubscriptionMediaFlag, "1")
 	t.Setenv(grokSubscriptionMediaFlag, "1")
 	isolateProjectIconCredentials(t,
 		`{"xai":{"type":"api","key":"secret-xai-api"},"openai":{"type":"oauth","access":"secret-codex-oauth"}}`,

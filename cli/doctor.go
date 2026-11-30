@@ -46,8 +46,8 @@ func runDoctor() int {
 		}
 	}
 
-	if runtime.GOOS == "linux" && !reportLinuxFolderPicker(os.Stdout, exec.LookPath) {
-		issues++
+	if runtime.GOOS == "linux" {
+		reportLinuxFolderPicker(os.Stdout, exec.LookPath)
 	}
 
 	agentRuntime, runtimeErr := opencodecompat.Resolve(context.Background())
@@ -64,11 +64,10 @@ func runDoctor() int {
 
 	if root, err := findGlowbomRoot(); err != nil {
 		issues++
-		fmt.Println("  [MISSING] Glowbom OSS checkout")
-		fmt.Println("            Could not find sibling backend/ and web/ directories.")
-		fmt.Println("            Clone https://github.com/glowbom/glowbom-oss and run `glowbom start` from the repo root.")
+		fmt.Println("  [MISSING] Glowbom OSS backend and web interface")
+		fmt.Println("            Run the OSS installer again or start from a Glowbom OSS checkout.")
 	} else {
-		fmt.Printf("  [ok]    Glowbom OSS checkout (%s)\n", root)
+		fmt.Printf("  [ok]    Glowbom OSS backend and web interface (%s)\n", root)
 	}
 
 	fmt.Println()

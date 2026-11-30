@@ -28,6 +28,16 @@ func (m *companionManager) newRun(project companionProject, source string, req O
 		output: []string{}, startedAt: m.now().UTC().Format(time.RFC3339Nano), ctx: ctx, cancel: cancel}
 	job.ctx = context.WithValue(ctx, companionRunContextKey{}, job.id)
 	job.permissionPolicy = newBuildPermissionPolicy(job.ctx, job.agentDriver, project.path, req.PermissionMode)
+	if source == "desktop" {
+		for _, path := range req.InstructionAttachmentPaths {
+			if len(job.submittedFiles) >= maxInstructionAttachmentCount {
+				break
+			}
+			if path = strings.TrimSpace(path); path != "" {
+				job.submittedFiles = append(job.submittedFiles, companionPublicRunText(filepath.Base(path), 255))
+			}
+		}
+	}
 	job.ctx = withBuildPermissionPolicy(job.ctx, job.permissionPolicy)
 	job.reasoningEffort = companionRunReasoningEffort(job.agentDriver, req.ReasoningEffort)
 	if job.agentDriver != "opencode" && !strings.HasPrefix(job.model, job.agentDriver+"/") {
@@ -47,7 +57,20 @@ func companionRunReasoningEffort(driver, effort string) string {
 }
 
 func (m *companionManager) registerRun(job *companionJob) {
+	m.storeRun(job, false)
+}
+
+func (m *companionManager) registerRestoredRun(job *companionJob) {
+	m.storeRun(job, true)
+}
+
+func (m *companionManager) storeRun(job *companionJob, restored bool) {
 	m.runMu.Lock()
+	// Recovery can overlap a live build or another request restoring this file.
+	if restored && (m.runContext.Err() != nil || m.runs[job.id] != nil) {
+		m.runMu.Unlock()
+		return
+	}
 	m.runs[job.id] = job
 	if len(m.runs) > 128 {
 		var oldest *companionJob
@@ -102,12 +125,60 @@ func (m *companionManager) runList() []*companionJob {
 	return result
 }
 
-func (m *companionManager) runSnapshots(local bool) []any {
+func (m *companionManager) runSnapshots(project *companionCurrentProject) []any {
 	result := []any{}
 	for _, job := range m.runList() {
-		result = append(result, job.snapshot(local))
+		if project == nil || project.owns(job) {
+			result = append(result, job.snapshot(true))
+		}
 	}
 	return result
+}
+
+// The local build screen can follow a project even after its phone disconnects.
+func (m *companionManager) projectBuildActivity(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed.", http.StatusMethodNotAllowed)
+		return
+	}
+	path, err := chatProjectRoot(r.URL.Query().Get("path"))
+	if err != nil {
+		http.Error(w, "Choose a local Glowbom project to see its builds.", http.StatusBadRequest)
+		return
+	}
+	if r.URL.Query().Get("recover") == "1" {
+		m.loadProjectRuns(path)
+	}
+	known := make(map[string]bool)
+	for _, id := range strings.Split(r.URL.Query().Get("finished"), ",") {
+		if cursorSessionID.MatchString(id) {
+			known[id] = true
+		}
+	}
+	jobs := []map[string]any{}
+	unchanged := []string{}
+	for _, job := range m.runList() {
+		if job.kind != "build" || job.projectPath != path {
+			continue
+		}
+		if known[job.id] {
+			job.mu.Lock()
+			finished := job.finishedAt != ""
+			job.mu.Unlock()
+			if finished {
+				unchanged = append(unchanged, job.id)
+				continue
+			}
+		}
+		snapshot := job.snapshot(true)
+		if snapshot["finishedAt"] != nil {
+			if lines, ok := snapshot["output"].([]string); ok && len(lines) > 30 {
+				snapshot["output"] = lines[len(lines)-30:]
+			}
+		}
+		jobs = append(jobs, snapshot)
+	}
+	writeJSON(w, map[string]any{"path": path, "jobs": jobs, "unchanged": unchanged})
 }
 
 func (m *companionManager) run(id string) *companionJob {
@@ -129,12 +200,32 @@ func (s *companionSession) sharedJob(id string) *companionJob {
 		job = s.jobs[id]
 		s.mu.Unlock()
 	}
+	if s.currentProject != nil && !s.currentProject.owns(job) {
+		return nil
+	}
 	return job
 }
 
+// Native project records contain large histories. Recover them after the server
+// can answer health checks, without delaying startup or replacing live runs.
+func (m *companionManager) startRecentRunRecovery() <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		m.restoreRecentRuns()
+	}()
+	return done
+}
+
 func (m *companionManager) restoreRecentRuns() {
+	if m.runContext.Err() != nil {
+		return
+	}
 	if projects, err := listRegisteredStudioProjects(); err == nil {
 		for _, project := range projects {
+			if m.runContext.Err() != nil {
+				return
+			}
 			if project.Available {
 				m.loadProjectRuns(project.Path)
 			}
@@ -182,6 +273,9 @@ func (m *companionManager) saveRun(job *companionJob) {
 	if strings.HasPrefix(job.agentSessionID, codexSessionPrefix) || strings.HasPrefix(job.agentSessionID, claudeCodeSessionPrefix) || validSavedACPSession(job.agentSessionID) {
 		snapshot["sessionID"] = job.agentSessionID
 	}
+	if len(job.submittedFiles) > 0 {
+		snapshot["submittedFiles"] = append([]string{}, job.submittedFiles...)
+	}
 	job.mu.Unlock()
 	status, _ := snapshot["status"].(string)
 	finishedAt, _ := snapshot["finishedAt"].(string)
@@ -218,6 +312,9 @@ func (m *companionManager) saveRun(job *companionJob) {
 // Local saved snapshots contain bounded public progress, never login credentials
 // or private permission metadata. Live approvals are not replayed after restart.
 func (m *companionManager) loadProjectRuns(project string) {
+	if m.runContext.Err() != nil {
+		return
+	}
 	root, err := os.OpenRoot(project)
 	if err != nil {
 		return
@@ -238,6 +335,9 @@ func (m *companionManager) loadProjectRuns(project string) {
 	}
 	recent := []recentDirectory{}
 	for _, entry := range entries {
+		if m.runContext.Err() != nil {
+			return
+		}
 		if entry.IsDir() && cursorSessionID.MatchString(entry.Name()) {
 			if info, err := entry.Info(); err == nil {
 				recent = append(recent, recentDirectory{entry, info.ModTime()})
@@ -253,6 +353,9 @@ func (m *companionManager) loadProjectRuns(project string) {
 		entries = append(entries, directory.entry)
 	}
 	for _, entry := range entries {
+		if m.runContext.Err() != nil {
+			return
+		}
 		if !entry.IsDir() || !cursorSessionID.MatchString(entry.Name()) {
 			continue
 		}
@@ -279,6 +382,7 @@ func (m *companionManager) loadProjectRuns(project string) {
 			ResultText      string                     `json:"resultText"`
 			Source          string                     `json:"source"`
 			Attachments     []companionImageAttachment `json:"attachments"`
+			SubmittedFiles  []string                   `json:"submittedFiles"`
 			ChangedFiles    []string                   `json:"changedFiles"`
 			BuildStatus     json.RawMessage            `json:"buildStatus"`
 			LiveStatuses    []json.RawMessage          `json:"liveStatuses"`
@@ -295,16 +399,10 @@ func (m *companionManager) loadProjectRuns(project string) {
 		if decodeErr != nil || saved.ID != entry.Name() || saved.ProjectID != companionProjectID(project) || saved.Kind != "build" {
 			continue
 		}
-		m.runMu.Lock()
-		_, existing := m.runs[saved.ID]
-		m.runMu.Unlock()
-		if existing {
-			continue
-		}
 		job := &companionJob{id: saved.ID, projectID: saved.ProjectID, projectPath: project, kind: saved.Kind, status: saved.Status,
 			startedAt: saved.StartedAt, finishedAt: saved.FinishedAt, instructions: saved.Instructions, model: saved.Model,
 			agentDriver: normalizedBuildDriver(saved.AgentDriver), buildTargets: saved.BuildTargets, output: saved.Output,
-			runID: saved.RunID, resultText: saved.ResultText, source: saved.Source, attachments: saved.Attachments, changedFiles: saved.ChangedFiles,
+			runID: saved.RunID, resultText: saved.ResultText, source: saved.Source, attachments: saved.Attachments, submittedFiles: saved.SubmittedFiles, changedFiles: saved.ChangedFiles,
 			buildStatus: saved.BuildStatus, liveStatuses: saved.LiveStatuses, partialLine: saved.PartialLine, errorText: saved.ErrorText}
 		job.reasoningEffort = companionRunReasoningEffort(job.agentDriver, saved.ReasoningEffort)
 		if job.agentDriver == "acp" {
@@ -323,7 +421,7 @@ func (m *companionManager) loadProjectRuns(project string) {
 			job.status, job.errorText = "failed", "Desktop restarted before this build finished. Start another build to continue."
 			job.finishedAt = m.now().UTC().Format(time.RFC3339Nano)
 		}
-		m.registerRun(job)
+		m.registerRestoredRun(job)
 	}
 }
 

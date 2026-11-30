@@ -1,6 +1,6 @@
 ---
 title: Companion apps
-description: Connect iPhone, iPad, and Vision Pro to your Glowbom Desktop projects.
+description: Control one Glowbom OSS project from Android, or connect iPhone, iPad, and Vision Pro to Glowbom Desktop.
 ---
 
 The Glowbom companion apps connect **iPhone, iPad, and Vision Pro** to
@@ -11,9 +11,26 @@ Install the companion app on your device separately from the Mac app. This
 companion preview requires matching current builds; older published apps may
 not include it. See [Desktop early access](./desktop#join-early-access).
 
-The companion endpoints remain in the open backend. Pairing and creation
-screens in this guide belong to the separate Desktop and native app clients,
-not the public Agent + Buzz browser.
+## Connect Android to an OSS project
+
+The Android companion can control one project open in [Glowbom OSS](./glowbom-oss). Install the Android companion on your phone. Keep the phone and computer on the same local network. Nearby discovery uses Bonjour on macOS or Avahi on Linux.
+
+1. In the OSS browser, open a project that contains `glowbom.json`.
+2. Select **Phone** beside **Buzz**, then **Share project**.
+3. On Android, tap **Find Desktop** and select your computer.
+4. Compare the six-digit code on both screens. If the codes match, confirm on the phone and select **Codes match, approve** in OSS.
+
+The phone opens the shared project. Choose the agent and model beside **Build** in OSS.
+On Android, **Desktop default** uses the model for that shared project. To pick a different model, use **Choose agent**.
+Send a build from the phone. The OSS browser shows the submitted prompt, files, and progress for that project.
+You can answer questions in the browser or on your phone.
+
+If Codex asks for permission, the browser shows the choices available for that request.
+**Allow all for this build** covers tool requests until the build ends.
+If Codex offers **Always allow this command prefix**, review the prefix before you select it.
+The rule also applies to future commands that start with the same words.
+
+Closing the dialog keeps the connection open. Opening another folder on the computer keeps the phone on the project you shared. To share a different project, open **Phone**, select **Stop sharing**, then share the new project. Accepted builds continue on the computer when you stop sharing.
 
 ## Before connecting
 

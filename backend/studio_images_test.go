@@ -382,6 +382,7 @@ func TestStudioVideoPollFailureKeepsProviderMessage(t *testing.T) {
 }
 
 func TestStudioVideoGenerateChecksRequestBeforeCallingXAI(t *testing.T) {
+	isolateGrokMediaCredentials(t)
 	for _, testCase := range []struct {
 		name string
 		body string

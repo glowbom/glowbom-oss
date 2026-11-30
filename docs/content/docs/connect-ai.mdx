@@ -48,18 +48,21 @@ OpenCode's configuration. Model capability and memory requirements vary.
 
 | Agent | Installation | Authentication |
 | --- | --- | --- |
-| OpenCode | [OpenCode installation](https://opencode.ai/docs/) | `opencode auth login` |
+| OpenCode 2 | [OpenCode installation](https://opencode.ai/docs/) | Run `opencode auth login` and choose your provider. |
 | Codex | [Codex CLI installation](https://developers.openai.com/codex/cli) | `codex login`, or Glowbom's **Sign in with ChatGPT** button. |
 | Claude Code | [Claude Code setup](https://code.claude.com/docs/en/setup) | `claude auth login` |
 | Cursor | [Cursor CLI installation](https://cursor.com/docs/cli/installation) | See the command-name and path instructions below. |
 
 ### OpenCode
 
-Run `opencode auth login`, choose a provider, and finish its sign-in or API-key
-setup. Glowbom uses OpenCode's connected providers and models. Available login
-methods depend on the provider and OpenCode version. Follow the
-[provider guide](https://opencode.ai/docs/providers/) for your account.
-The launcher checks the OpenCode version and selects its matching adapter.
+In OpenCode 2, run `opencode auth login` on the computer that runs Glowbom.
+Choose your provider and follow its prompts to sign in or enter an API key.
+If OpenCode is already open, type `/connect` to connect a provider and `/models`
+to see its models. [OpenCode CLI sign-in](https://opencode.ai/docs/cli/commands/#auth) · [Provider setup](https://opencode.ai/docs/providers/#setup)
+
+In Glowbom, refresh the model list beside **Build** and pick a connected model.
+Glowbom detects OpenCode 1.x and 2.x automatically. Run `glowbom doctor` to see
+which executable and version it found.
 
 ### Codex
 

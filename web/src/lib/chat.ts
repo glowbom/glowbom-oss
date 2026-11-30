@@ -1,6 +1,7 @@
 import { withServerAuthHeaders } from './server-auth';
 import { streamJsonSse } from './sse';
-export interface ChatModel { id: string; name: string; provider: string; images: boolean; build?: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string; isDefault?: boolean; free?: boolean; recommendedRank?: number }
+import { modelAttributionLabel, type ModelConnection } from './model-display';
+export interface ChatModel { id: string; name: string; provider: string; images: boolean; build?: boolean; reasoningEfforts?: string[]; defaultReasoningEffort?: string; isDefault?: boolean; free?: boolean; recommendedRank?: number; connection?: ModelConnection }
 export class ChatRequestError extends Error {
   constructor(message: string, readonly code = '') {
     super(message);
@@ -166,9 +167,7 @@ export function groupChatModels(models: ChatModel[]): { provider: string; models
 export interface ChatMessage { role: 'user' | 'assistant'; text: string; model?: string; reasoning?: string; workedSeconds?: number; buildSeconds?: number }
 export interface ChatImagePrompt { index: number; total: number; prompt: string; personalized?: boolean }
 export interface ChatProgress { bookSource?: string; status?: string; reasoning?: string; warnings?: string[]; notices?: string[]; previewReady?: boolean; imagePrompts?: ChatImagePrompt[] }
-export function chatModelLabel(model: { provider: string; name: string } | undefined, id: string): string {
-  return (model ? `${model.provider} · ${model.name}` : id).trim().slice(0, 160);
-}
+export const chatModelLabel = modelAttributionLabel;
 export function assistantMessage(text: string, model: string): ChatMessage {
   const label = model.trim().slice(0, 160);
   return label ? { role: 'assistant', text, model: label } : { role: 'assistant', text };
@@ -201,8 +200,9 @@ function modelChatMessages(messages: ChatMessage[]): ChatMessage[] {
 }
 export interface ChatProject { path: string; name: string; version?: string; lastOpenedAt: string }
 export function canonicalProjectPath(path: string): string {
-  const trimmed = path.trim().normalize('NFC');
+  const trimmed = path.trim();
   if (!trimmed || trimmed === '/' || /^[A-Za-z]:\\$/.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/')) return trimmed.replace(/\/+$/, '');
   return trimmed.replace(/[/\\]+$/, '');
 }
 export function openedProjectPath(requested: string, resolved?: string): string {

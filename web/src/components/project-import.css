@@ -1,0 +1,28 @@
+.oss-import-dialog {
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  padding: clamp(16px, 4vw, 24px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  box-shadow: 0 24px 80px #0003;
+}
+.oss-import-dialog::backdrop { background: #0006; }
+.oss-import-dialog form, .oss-import-existing { display: grid; gap: 18px; }
+.oss-import-dialog h2 { margin: 0; font-size: 1.25rem; }
+.oss-import-dialog p { margin: 0; }
+.oss-import-dialog header p, .oss-import-folder + p { margin-top: 5px; }
+.oss-import-dialog input { min-width: 0; }
+.oss-import-folder, .oss-import-dialog footer { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.oss-import-folder input { flex: 1 1 13rem; }
+.oss-import-dialog footer { justify-content: flex-end; }
+.oss-import-existing { gap: 8px; padding: 14px; border-radius: 12px; background: var(--surface-soft); }
+.oss-import-existing button { justify-self: start; }
+.oss-import-status:empty { display: none; }
+.oss-import-dialog :focus-visible { outline: 2px solid var(--strong); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .oss-import-dialog .button, .oss-import-dialog .input { transition: none; }
+}

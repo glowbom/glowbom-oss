@@ -143,6 +143,12 @@ func TestCodexRuntimeHelperProcess(t *testing.T) {
 			result = map[string]string{"userAgent": "fake-codex"}
 		case "account/read":
 			result = map[string]any{"account": map[string]string{"type": "chatgpt"}, "requiresOpenaiAuth": true}
+			if scenario == "account-api-key" {
+				result = map[string]any{"account": map[string]string{"type": "apiKey"}, "requiresOpenaiAuth": true}
+			}
+			if scenario == "account-external" {
+				result = map[string]any{"account": nil, "requiresOpenaiAuth": false}
+			}
 			if scenario == "logged-out" {
 				result = map[string]any{"account": nil, "requiresOpenaiAuth": true}
 			}

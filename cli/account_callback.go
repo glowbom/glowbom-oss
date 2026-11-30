@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"log"
 	"net"
@@ -19,17 +20,19 @@ import (
 )
 
 var callbackCodePattern = regexp.MustCompile(`^[A-Za-z0-9_-]{43}$`)
+var errBrowserLoginDenied = errors.New("connection canceled in the browser")
 
 //go:embed assets/glowbom-logo.svg
 var loginWordmark []byte
 
 // The port is reserved before opening the browser, and only IPv4 loopback is bound.
 type loginCallback struct {
-	listener net.Listener
-	server   *http.Server
-	state    string
-	result   chan error
-	claimed  atomic.Bool
+	listener   net.Listener
+	server     *http.Server
+	state      string
+	reviewName string
+	result     chan error
+	claimed    atomic.Bool
 }
 
 func newLoginCallback(state string) (*loginCallback, error) {
@@ -79,11 +82,11 @@ func (c *loginCallback) serve(ctx context.Context, exchange func(string) error) 
 				return
 			}
 			if denied {
-				err = errors.New("connection canceled in the browser")
+				err = errBrowserLoginDenied
 			} else {
 				err = exchange(code)
 			}
-			writeLoginPage(w, err == nil, denied)
+			writeLoginPage(w, err == nil, denied, c.reviewName)
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
@@ -112,7 +115,7 @@ func (c *loginCallback) close() {
 	}
 }
 
-func writeLoginPage(w http.ResponseWriter, success, denied bool) {
+func writeLoginPage(w http.ResponseWriter, success, denied bool, reviewName string) {
 	// Remove the consumed code from the visible URL without loading any resources.
 	const script = `history.replaceState(null, "", "/callback");`
 	hash := sha256.Sum256([]byte(script))
@@ -131,6 +134,15 @@ func writeLoginPage(w http.ResponseWriter, success, denied bool) {
 		next = "Run <code>glowbom login</code> again to connect."
 		icon = `<path d="M12 5v9M12 18v1"/>`
 		w.WriteHeader(http.StatusBadGateway)
+	}
+	if reviewName != "" {
+		next = "Return to Glowbom Desktop to continue.<br>You can close this window."
+		if success {
+			title = "Signed in as " + html.EscapeString(reviewName) + "."
+			message = "Your review account is connected to Glowbom Desktop."
+		} else if !denied {
+			message = "Enter your review code in Glowbom Desktop to try again."
+		}
 	}
 	fmt.Fprintf(w, `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

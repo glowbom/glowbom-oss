@@ -437,7 +437,7 @@ func TestCompanionListenerLifecycle(t *testing.T) {
 	// Listener coverage must not publish a real Bonjour service.
 	discovery := &companionDiscoveryFixture{}
 	m.registerDiscovery = discovery.register
-	if err := m.enable(interfaces[0].Address, map[string]companionProject{}); err != nil {
+	if err := m.enable(context.Background(), interfaces[0].Address, map[string]companionProject{}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	first := m.session.pairing
@@ -463,7 +463,7 @@ func TestCompanionListenerLifecycle(t *testing.T) {
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("private TLS listener returned %d", response.StatusCode)
 	}
-	if err := m.enable(interfaces[0].Address, map[string]companionProject{}); err != nil {
+	if err := m.enable(context.Background(), interfaces[0].Address, map[string]companionProject{}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	if m.session.pairing.Token == first.Token || m.session.pairing.CertificateSHA256 == first.CertificateSHA256 {

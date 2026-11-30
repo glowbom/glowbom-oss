@@ -9,7 +9,62 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/glowbom/glowbom-oss/cli/opencodecompat"
 )
+
+func TestOpenCodeRuntimeStatusReflectsDesktopChoice(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("APPDATA", root)
+	t.Setenv("XDG_CONFIG_HOME", root)
+	t.Setenv("GLOWBOM_DESKTOP", "1")
+	t.Setenv("GLOWBOM_OPENCODE_BIN", "")
+	t.Setenv("GLOWBOM_OPENCODE_VERSION", "")
+	t.Setenv("OPENCODE_URL", "")
+	fixture := func(name, version string) string {
+		t.Helper()
+		dir := filepath.Join(root, name)
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "opencode")
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nprintf '%s\\n' '"+version+"'\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		canonical, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return canonical
+	}
+	bundled := fixture("Glowbom.app/Contents/MacOS", "1.18.32")
+	current := fixture("user", "2.2.4")
+	t.Setenv("PATH", filepath.Dir(bundled)+string(os.PathListSeparator)+filepath.Dir(current))
+	if err := opencodecompat.SaveSelection("v1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := opencodecompat.SaveDesktopRuntime(opencodecompat.Runtime{Executable: current, Version: "2.2.4"}); err != nil {
+		t.Fatal(err)
+	}
+	status := currentOpenCodeRuntimeStatus()
+	if status.Selection != "v2" || status.Protocol != "v2" || status.Executable != current || status.Error != "" {
+		t.Fatalf("Desktop choice not reflected in status: %+v", status)
+	}
+	if saved, err := opencodecompat.Selection(); err != nil || saved != "v1" {
+		t.Fatalf("status changed shared preference: %q, %v", saved, err)
+	}
+	if err := opencodecompat.SaveSelection("v1"); err != nil {
+		t.Fatal(err)
+	}
+	status = currentOpenCodeRuntimeStatus()
+	if status.Selection != "v1" || status.Protocol != "v1" || status.Executable != bundled || status.Error != "" {
+		t.Fatalf("explicit version choice not reflected in status: %+v", status)
+	}
+}
 
 func TestCodingAgentExecutableFindsInstallerLocation(t *testing.T) {
 	home := t.TempDir()

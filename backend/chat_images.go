@@ -83,6 +83,11 @@ func validateChatImageOptions(options chatImageOptions) error {
 			return err
 		}
 	}
+	if options.SourceID == "openai-subscription" {
+		if err := requireChatGPTSubscriptionMedia(); err != nil {
+			return err
+		}
+	}
 	if options.SourceID == "xai-subscription" {
 		if err := requireGrokSubscriptionMedia(); err != nil {
 			return err

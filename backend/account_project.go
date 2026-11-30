@@ -38,6 +38,8 @@ type accountExportResult struct {
 
 type accountProjectResponse struct {
 	Version     int    `json:"version"`
+	Name        string `json:"name,omitempty"`
+	AccountUID  string `json:"accountUID,omitempty"`
 	Path        string `json:"path"`
 	Files       int    `json:"files"`
 	Prompt      string `json:"prompt,omitempty"`

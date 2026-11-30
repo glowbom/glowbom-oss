@@ -15,15 +15,16 @@ const defaultLaunchInstance = "oss"
 var launchInstanceName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
 
 type startOptions struct {
-	WebDir        string
-	BackendPort   int
-	WebPort       int
-	AgentPort     int
-	Instance      string
-	ProjectPath   string
-	ShowLocalAuth bool
-	NoBrowser     bool
-	Help          bool
+	WebDir              string
+	BackendPort         int
+	WebPort             int
+	AgentPort           int
+	Instance            string
+	ProjectPath         string
+	ShowLocalAuth       bool
+	NoBrowser           bool
+	InstallFolderPicker bool
+	Help                bool
 }
 
 func parseStartOptions(args []string) (startOptions, error) {
@@ -42,6 +43,9 @@ func parseStartOptions(args []string) (startOptions, error) {
 			continue
 		case "--no-browser":
 			options.NoBrowser = true
+			continue
+		case "--install-folder-picker":
+			options.InstallFolderPicker = true
 			continue
 		case "-h", "--help":
 			options.Help = true

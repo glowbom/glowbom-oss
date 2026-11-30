@@ -23,10 +23,11 @@ import (
 )
 
 const maxImageReferenceCharacters = 7_000_000
+const grokImageSource = "grok-imagine-image-2.0"
 
 type imageOptions struct {
-	Prompt, Output, Format, Source, Quality string
-	References                              []string
+	Prompt, Output, Format, Source, Quality, RequestID string
+	References                                         []string
 }
 
 func parseImageOptions(args []string) (imageOptions, error) {
@@ -49,7 +50,7 @@ func parseImageOptions(args []string) (imageOptions, error) {
 		}
 		name, value, hasValue := strings.Cut(arg, "=")
 		switch name {
-		case "--ref", "--output", "--format", "--source", "--quality":
+		case "--ref", "--output", "--format", "--source", "--quality", "--request-id":
 		default:
 			return opts, errors.New("unknown generate-image option; use --help for usage")
 		}
@@ -78,6 +79,8 @@ func parseImageOptions(args []string) (imageOptions, error) {
 			opts.Source = strings.ToLower(strings.TrimSpace(value))
 		case "--quality":
 			opts.Quality = strings.ToLower(strings.TrimSpace(value))
+		case "--request-id":
+			opts.RequestID = value
 		}
 	}
 	opts.Prompt = strings.TrimSpace(strings.Join(prompt, " "))
@@ -94,14 +97,30 @@ func validateImageOptions(opts imageOptions) error {
 	if opts.Format != "png" && opts.Format != "jpg" && opts.Format != "webp" {
 		return errors.New("image format must be png, jpg, or webp")
 	}
-	if opts.Source != "flux" && opts.Source != "nano-banana" {
-		return errors.New("image source must be flux or nano-banana")
+	switch opts.Source {
+	case "flux", "nano-banana", "nano-banana-2-lite", "gpt-image-2.5-flare", grokImageSource:
+	default:
+		return errors.New("unknown image source, see generate-image --help for available models")
 	}
 	if opts.Quality != "fast" && opts.Quality != "high" {
 		return errors.New("image quality must be fast or high")
 	}
+	if usesNativeImageFormat(opts.Source) {
+		if opts.Format != "png" {
+			return errors.New("this image model requires --format png as a request option; the returned image keeps its native format")
+		}
+		if opts.Quality != "fast" {
+			return errors.New("--quality high applies only to Flux; omit it for this image model")
+		}
+	}
+	if opts.RequestID != "" && !isElevenLabsImageSource(opts.Source) {
+		return errors.New("--request-id is supported only with nano-banana-2-lite or gpt-image-2.5-flare")
+	}
+	if opts.RequestID != "" && !validImageRequestID(opts.RequestID) {
+		return errors.New("--request-id must use 8 to 128 letters, numbers, underscores, or hyphens")
+	}
 	limit := 8
-	if opts.Source == "flux" && opts.Quality == "fast" {
+	if (opts.Source == "flux" && opts.Quality == "fast") || opts.Source == grokImageSource {
 		limit = 5
 	}
 	if len(opts.References) > limit {
@@ -113,6 +132,27 @@ func validateImageOptions(opts imageOptions) error {
 		}
 	}
 	return nil
+}
+
+func isElevenLabsImageSource(source string) bool {
+	return source == "nano-banana-2-lite" || source == "gpt-image-2.5-flare"
+}
+
+func usesNativeImageFormat(source string) bool {
+	return source == grokImageSource || isElevenLabsImageSource(source)
+}
+
+func validImageRequestID(value string) bool {
+	if len(value) < 8 || len(value) > 128 {
+		return false
+	}
+	for _, char := range value {
+		if (char < 'a' || char > 'z') && (char < 'A' || char > 'Z') &&
+			(char < '0' || char > '9') && char != '_' && char != '-' {
+			return false
+		}
+	}
+	return true
 }
 
 func prepareImageRequest(ctx context.Context, client *http.Client, opts imageOptions) (map[string]any, error) {
@@ -140,6 +180,9 @@ func prepareImageRequest(ctx context.Context, client *http.Client, opts imageOpt
 		if err != nil {
 			return nil, fmt.Errorf("reference image %d: %w", i+1, err)
 		}
+		if usesNativeImageFormat(opts.Source) && mime == "image/gif" {
+			return nil, fmt.Errorf("reference image %d: this model accepts PNG, JPEG, or WebP; convert GIF references first", i+1)
+		}
 		pixels := int64(width) * int64(height)
 		if opts.Source == "flux" {
 			if pixels > 4_194_304 {
@@ -160,10 +203,14 @@ func prepareImageRequest(ctx context.Context, client *http.Client, opts imageOpt
 		}
 		references = append(references, dataURL)
 	}
-	return map[string]any{
+	body := map[string]any{
 		"prompt": opts.Prompt, "outputFormat": opts.Format,
 		"source": opts.Source, "refModelTier": opts.Quality, "imageRefs": references,
-	}, nil
+	}
+	if opts.RequestID != "" {
+		body["requestId"] = opts.RequestID
+	}
+	return body, nil
 }
 
 func readImageReference(ctx context.Context, client *http.Client, reference string, maxBytes int64) ([]byte, error) {
