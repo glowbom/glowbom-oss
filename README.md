@@ -1,10 +1,18 @@
-# Glowbom OSS
+<p align="center">
+  <img src="docs/public/favicon.svg" alt="Glowbom logo" height="64">
+</p>
+<h1 align="center">Glowbom OSS</h1>
 
-**Control Claude Code, Codex, OpenCode, and Cursor from your browser or phone.**
+<p align="center">Control Claude Code, Codex, OpenCode, and Grok Build from your phone or Apple Vision Pro with concurrent builds in the same project.</p>
 
-Glowbom OSS is a simple agent orchestrator for local projects, with companion apps for iOS and Android. Start one build in your browser, then give a different agent a task in the same folder from your phone. Each build keeps its own prompt, progress, and result.
+<p align="center">
+  <a href="#run-glowbom-oss">Install Glowbom OSS</a> ·
+  <a href="https://glowbom.com/mobile/">Get the mobile app</a>
+</p>
 
-Already use Cline, Grok Build, Goose, or Hermes? You can bring those agents through [ACP](#more-agents-through-acp).
+![Glowbom on Apple Vision Pro with a game preview open beside the build controls](docs/public/glowbom-vision-pro.png)
+
+Glowbom OSS is a simple agent orchestrator for local projects. Start one build in your browser, then give a different agent a task in the same folder from your phone. Each build keeps its own prompt, progress, and result. For Cline, Goose, Hermes, and other agents, see [More agents through ACP](#more-agents-through-acp).
 
 ## Run Glowbom OSS
 
@@ -34,13 +42,13 @@ Use the coding subscription or provider API key you already have. Glowbom runs t
 
 Run the sign-in command for your agent.
 
-| [Claude Code](https://code.claude.com/docs/en/setup) | [Codex CLI](https://developers.openai.com/codex/cli) | [OpenCode 2](https://opencode.ai/docs/cli/commands/#auth) | [Cursor CLI](https://cursor.com/docs/cli/installation) |
+| [Claude Code](https://code.claude.com/docs/en/setup) | [Codex CLI](https://developers.openai.com/codex/cli) | [OpenCode](https://opencode.ai/docs/cli/commands/#auth) | [Grok Build](docs/content/docs/connect-ai.mdx#connect-cursor) |
 | --- | --- | --- | --- |
 | `claude auth login` | `codex login` | `opencode auth login` | `cursor-agent login` |
 
-In OpenCode 2, choose your provider and follow its sign-in prompts. You can also use `/connect` inside OpenCode. Glowbom lists OpenCode Console and OpenCode Go separately when both are connected.
+In OpenCode, choose your provider and follow its sign-in prompts. You can also use `/connect` inside OpenCode. Glowbom lists OpenCode Console and OpenCode Go separately when both are connected.
 
-For Codex, you can also choose **Sign in with ChatGPT** in Glowbom. If your Cursor command is named `agent`, use `agent login` and follow the [Cursor path setup](docs/content/docs/connect-ai.mdx#connect-cursor).
+For Codex, you can also choose **Sign in with ChatGPT** in Glowbom.
 
 ### More agents through ACP
 
@@ -49,7 +57,6 @@ The **Agent Client Protocol (ACP)** lets Glowbom start other coding agents on yo
 | ACP agent | Executable | Arguments, one per line | Sign in or set up first |
 | --- | --- | --- | --- |
 | [Cline](https://docs.cline.bot/usage/acp) | `cline` | `--acp` | Run `cline auth`. |
-| [Grok Build](docs/content/docs/connect-ai.mdx#grok-build) | `grok` | `agent`<br>`stdio` | Run `grok login`. |
 | [Goose](https://goose-docs.ai/docs/gdk/acp/) | `goose` | `acp` | Run `goose configure` and enable the Developer extension. |
 | [Hermes](docs/content/docs/connect-ai.mdx#hermes) | `hermes` | `acp` | Run `hermes model`, then `hermes acp --check`. |
 | [Kilo](https://kilo.ai/docs/code-with-ai/platforms/cli-reference#kilo-acp) | `kilo` | `acp` | Connect your provider in Kilo. |
@@ -61,23 +68,23 @@ Select **Test connection**, choose a model or **Use agent default**, then **Save
 
 OpenCode can use a coding model served by Ollama on your computer or by an OpenAI-compatible server you operate. The agent still runs in your project folder. It sends model requests to the server you configure.
 
-1. Start Ollama and download a model that supports tools. OpenCode 2 discovers local Ollama models automatically. For another OpenAI-compatible server, configure its base URL and model ID in OpenCode. [Ollama with OpenCode 2](docs/content/docs/local-ai.mdx#use-an-ollama-model-with-opencode-2) · [Custom model servers](https://opencode.ai/docs/providers/#custom)
+1. Start Ollama and download a model that supports tools. OpenCode discovers local Ollama models automatically in version 2. For another OpenAI-compatible server, configure its base URL and model ID in OpenCode. [Ollama setup](docs/content/docs/local-ai.mdx#use-an-ollama-model-with-opencode-2) · [Custom model servers](https://opencode.ai/docs/providers/#custom)
 2. If you changed the configuration, restart Glowbom. Choose **OpenCode** in **Settings → Coding agent** and refresh the model list beside **Build**.
 3. Select your model and give it a small task in the open project.
 
 ## Use your phone
 
-The iOS and Android companion apps will launch together. Both use the same pairing flow for the project you share. The computer runs the agent with your existing sign-in.
+[Get the mobile app](https://glowbom.com/mobile/) to control the project you share. The computer runs the agent with your existing sign-in.
 
 1. Connect your phone and computer to the same Wi-Fi. In the OSS browser, open your project and select **Phone → Share project**.
-2. On your iPhone or Android phone, tap **Find Desktop** and select your computer.
+2. On your device, tap **Find Desktop** and select your computer.
 3. Compare the six-digit code on both screens. If the codes match, confirm on the phone and approve the connection in OSS.
 
-The Apple companion also works with Glowbom Desktop on iPhone, iPad, and Apple Vision Pro. [Mobile early access](https://glowbom.com/mobile/) · [Companion guide](docs/content/docs/companion.mdx)
+The Apple companion also works with Glowbom Desktop on iPhone, iPad, and Apple Vision Pro. [Companion guide](docs/content/docs/companion.mdx)
 
 ## Permissions and privacy
 
-Agents can edit files and run commands. Review the permissions they request. Cursor uses its CLI’s automatic tool behavior and deny rules. Glowbom project previews can also run code and install dependencies.
+Agents can edit files and run commands. Review the permissions they request. The Grok Build connection uses the automatic tool behavior and deny rules from `cursor-agent`. Glowbom project previews can also run code and install dependencies.
 
 The launcher binds its local services to loopback and protects the backend with an access token. Hosted models receive requests through the provider you selected. Keep credentials out of project files and logs. [Security defaults](docs/content/docs/glowbom-oss.mdx#security-defaults)
 
