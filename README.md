@@ -100,20 +100,10 @@ You can also sketch an idea on Glowbom Web and bring the downloaded project ZIP 
 
 Glowbom Live shows people and agents from your Buzz channel in a 3D office. Connect your channel through **Buzz** in OSS, then open the separate Live app on Mac, Windows, or Linux. [Live downloads and installation](docs/content/docs/glowbom-live.mdx) · [Buzz guide](BUZZ.md)
 
-## Documentation and development
+## Documentation
 
 - [Agent connections](docs/content/docs/connect-ai.mdx) covers installation, sign-in, and provider settings.
 - [Supported stacks](SUPPORTED_STACKS.md) and [previews](STACKS.md) describe platform projects built with the bundled [starter](project/).
 - [CLI commands](cli/README.md) cover account access, project templates, and exports.
 - [Project Book](PROJECT_BOOK.md) describes the history and records that travel with a project.
 - [Documentation portal](docs/README.md) and [publication checks](scripts/PUBLICATION_AUDIT.md) cover building the guides and preparing public source.
-
-Run the development checks from the OSS root:
-
-```sh
-(cd backend && go test ./...)
-(cd cli && go test ./...)
-(cd web && bun install && bun run typecheck && bun run build)
-```
-
-The public source builds independently of Desktop. Glowbom OSS was previously called Glowby OSS. Existing projects and compatibility commands remain supported.
