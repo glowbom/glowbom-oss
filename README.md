@@ -10,7 +10,7 @@
   <a href="https://glowbom.com/mobile/">Get the mobile app</a>
 </p>
 
-![Glowbom on Apple Vision Pro with a game preview open beside the build controls](docs/public/glowbom-vision-pro.png)
+![Glowbom on Apple Vision Pro with a game preview open beside the build controls](docs/public/glowbom-vision-pro.webp)
 
 Glowbom OSS is a simple agent orchestrator for local projects. Start one build in your browser, then give a different agent a task in the same folder from your phone. Each build keeps its own prompt, progress, and result. For Cline, Goose, Hermes, and other agents, see [More agents through ACP](#more-agents-through-acp).
 
