@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Glowbom OSS</h1>
 
-<p align="center">Control Claude Code, Codex, OpenCode, and Grok Build from your phone or Apple Vision Pro with concurrent builds in the same project.</p>
+<p align="center">A simple coding agent orchestrator for your phone and Vision Pro.</p>
 
 <p align="center">
   <a href="#run-glowbom-oss">Install Glowbom OSS</a> ·
