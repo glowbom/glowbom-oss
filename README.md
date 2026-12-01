@@ -28,11 +28,13 @@ The script comes from `main`. It downloads the CLI and app files for the same Gi
 glowbom start
 ```
 
-The launcher opens the browser. To try your first build:
+When Glowbom opens in your browser, select **Project**.
 
-1. Select **Project** and choose a codebase or an empty folder. Glowbom adds `glowbom.json` if needed. You can also drop a Glowbom project ZIP into the build prompt.
+1. Choose a folder for your first build. You can use an existing project, an empty folder, or the unzipped [sample project](https://github.com/glowbom/glowbom-oss/releases/download/v4.1.3/glowbom-project-template.zip).
 2. Choose an agent and model beside **Build**. Describe a change, attach any files it needs, and select **Build**.
 3. Follow the work in **Activity**. Open **Build history** to revisit a prompt, its attachments, and the result.
+
+You can also [create a project on the web](https://glowbom.com/draw/) and download it.
 
 Press Ctrl+C in the terminal to stop Glowbom. To try changes from `main` before a release, run `go run . start` from the checkout’s `cli/` folder. To use this checkout with the `glowbom` command, run `sh scripts/install.sh --from-source` from its root and keep the checkout in place. [CLI installation and removal](cli/README.md)
 
