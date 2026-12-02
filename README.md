@@ -74,6 +74,8 @@ OpenCode can use a coding model served by Ollama on your computer or by an OpenA
 2. If you changed the configuration, restart Glowbom. Choose **OpenCode** in **Settings → Coding agent** and refresh the model list beside **Build**.
 3. Select your model and give it a small task in the open project.
 
+You can also [try a hosted open-source model with Experiential Labs](docs/content/docs/experiential-labs.mdx).
+
 ## Use your phone
 
 [Get the mobile app](https://glowbom.com/mobile/) to control the project you share. The computer runs the agent with your existing sign-in.

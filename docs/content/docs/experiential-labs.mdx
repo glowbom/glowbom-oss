@@ -1,0 +1,59 @@
+---
+title: Try open-source models with Experiential Labs
+description: Try a model in your browser, then give it a coding task in Glowbom OSS or Glowbom Desktop.
+---
+
+Experiential Labs runs AI models in the cloud. You can try a new model without downloading it. When you use it with Glowbom, OpenCode runs on your computer and sends the model your prompt and the project content it needs.
+
+## Try a model in your browser
+
+Pick a model from the [Experiential Labs catalog](https://platform.experientiallabs.ai/models) and check its price. For a Glowbom build, choose one that supports **tool calling**. This lets the model ask OpenCode to read and edit files.
+
+For example, [open Amazon Ergo in Chat](https://platform.experientiallabs.ai/chat?model=ergo-1.0) and ask “How would you add a light switch to a web page?” To see how another model answers the same question, choose **Compare**.
+
+## Connect OpenCode on your computer
+
+If your model already appears in Glowbom, [skip to the build](#give-the-model-a-build).
+
+Install [OpenCode 2](https://opencode.ai/docs/) on the computer that runs Glowbom. On macOS or Linux, open or create `~/.config/opencode/opencode.json`. If you already have this file, add `explabs` under `providers` and keep your other settings. If `explabs` is already there, just add the model under `models`.
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "explabs": {
+      "name": "Experiential Labs",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://api.experientiallabs.ai/v1" },
+      "models": {
+        "ergo-1.0": {
+          "name": "Amazon Ergo 1.0",
+          "capabilities": { "tools": true },
+          "limit": { "context": 917496, "output": 131072 }
+        }
+      }
+    }
+  }
+}
+```
+
+[Create an API key](https://platform.experientiallabs.ai/access). In Terminal, run this command. Paste the key when OpenCode asks for it.
+
+```sh
+opencode auth login explabs --standalone
+```
+
+Run `opencode models --standalone`. Look for `explabs/ergo-1.0`. This is the model ID that OpenCode shares with Glowbom.
+
+To try another model, add its exact ID and its own input and output limits from the catalog. If your account lists `ergo-1.0:free` and you want free-only requests, use that full ID in place of `ergo-1.0`. [Check which models your key can use](https://docs.experientiallabs.ai/reference/list-models) · [How free models work](https://docs.experientiallabs.ai/kb/free-models)
+
+## Give the model a build
+
+- In **Glowbom OSS**, run `glowbom start`, open a project, and choose **OpenCode** in **Settings → Coding agent**. [Install Glowbom OSS](./glowbom-oss)
+- In **Glowbom Desktop**, open your project on your Mac and switch to **Build**. [Request early access](https://glowbom.com/desktop/) or [download Desktop if you already have access](https://glowbom.com/desktop/early-access/).
+
+Open the model menu beside **Build**, select **Refresh models**, and choose your model under **Experiential Labs**. In Desktop, select **Show all** if you do not see it. If you changed the OpenCode file while Glowbom was running, restart Glowbom and refresh again.
+
+Try “Create a file called `hello.html` with a button that switches between light and dark.” Select **Build**. When it finishes, open the file in your browser and try the button.
+
+You can also start the build from a paired phone or Apple Vision Pro. The computer runs OpenCode and uses the same key. [Pair your device](./companion)
