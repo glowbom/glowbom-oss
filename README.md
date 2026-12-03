@@ -7,7 +7,8 @@
 
 <p align="center">
   <a href="#run-glowbom-oss">Install Glowbom OSS</a> ·
-  <a href="https://glowbom.com/mobile/">Get the mobile app</a>
+  <a href="https://glowbom.com/mobile/">Get the mobile app</a> ·
+  <a href="https://github.com/glowbom/glowbom-oss/releases/download/v4.1.3/glowbom-android-0.1.0.apk">Android APK</a>
 </p>
 
 ![Glowbom on Apple Vision Pro with a game preview open beside the build controls](docs/public/glowbom-vision-pro.webp)
