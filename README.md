@@ -35,6 +35,7 @@ glowbom desktop tasks create --agent grok --title "Add tests" --instructions "Wr
 
 # Review and accept
 glowbom desktop tasks accept TASK_ID --result RESULT_ID
+```
 
 ## Run Glowbom OSS
 
