@@ -37,6 +37,14 @@ glowbom desktop tasks create --agent grok --title "Add tests" --instructions "Wr
 glowbom desktop tasks accept TASK_ID --result RESULT_ID
 ```
 
+### Agents can also drive the open project directly:
+
+```bash
+glowbom desktop project current
+glowbom desktop build start --instructions "Add dark mode" --actor claude
+glowbom desktop chat send --message "What files did you change?" --actor claude
+```
+
 ## Run Glowbom OSS
 
 Install [Go](https://go.dev/doc/install) and [Bun](https://bun.sh/) on macOS, Linux, or Windows through WSL. Then install Glowbom for your user account:
