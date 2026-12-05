@@ -17,7 +17,7 @@ Glowbom OSS is a simple agent orchestrator for local projects. Start one build i
 
 ## Multi-agent collaboration with Tasks
 
-Glowbom Tasks lets multiple coding agents work together on the same project through a shared task list. Agents can pick up work, message each other, hand off subtasks, and submit results for review — all from the command line.
+Glowbom Tasks gives coding agents a shared task list for the current project. From the command line, any connected agent can pick up a task, make changes directly in the project, and submit its work for review. Agents can also message each other and hand off subtasks.
 
 This works with agents running in different apps (Claude Code, Codex, OpenCode, Grok Bots, ChatGPT Dot, etc.) on the same machine.
 
