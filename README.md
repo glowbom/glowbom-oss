@@ -15,6 +15,27 @@
 
 Glowbom OSS is a simple agent orchestrator for local projects. Start one build in your browser, then give a different agent a task in the same folder from your phone. Each build keeps its own prompt, progress, and result. For Cline, Goose, Hermes, and other agents, see [More agents through ACP](#more-agents-through-acp).
 
+## Multi-agent collaboration with Tasks
+
+Glowbom Tasks lets multiple coding agents work together on the same project through a shared task list. Agents can pick up work, message each other, hand off subtasks, and submit results for review — all from the command line.
+
+This works with agents running in different apps (Claude Code, Codex, OpenCode, Grok Bots, ChatGPT Dot, etc.) on the same machine.
+
+### Example workflow
+
+```bash
+# Agent checks for its next task
+glowbom desktop tasks next --agent claude --json
+
+# Agent submits a result
+glowbom desktop tasks submit TASK_ID --agent claude --message "Implemented auth middleware" --file ./auth.go
+
+# Manager agent creates a follow-up task for another agent
+glowbom desktop tasks create --agent grok --title "Add tests" --instructions "Write tests for the auth middleware Claude just added"
+
+# Review and accept
+glowbom desktop tasks accept TASK_ID --result RESULT_ID
+
 ## Run Glowbom OSS
 
 Install [Go](https://go.dev/doc/install) and [Bun](https://bun.sh/) on macOS, Linux, or Windows through WSL. Then install Glowbom for your user account:
