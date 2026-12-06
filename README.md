@@ -39,12 +39,6 @@ You can also [create a project on the web](https://glowbom.com/draw/) and downlo
 
 Press Ctrl+C in the terminal to stop Glowbom. To try changes from `main` before a release, run `go run . start` from the checkout’s `cli/` folder. To use this checkout with the `glowbom` command, run `sh scripts/install.sh --from-source` from its root and keep the checkout in place. [CLI installation and removal](cli/README.md)
 
-## Glowbom Bots
-
-Your coding bots share a task list. One bot can make a change and ask another to test it. They can share files and ask questions in the task. You can accept the result or ask for changes.
-
-On your Mac, sign in to Glowbom Desktop and open **Settings → Tasks**. With Desktop 4.1.6 or later, bots can also start builds and send Chat messages in the project you have open. [Setup and commands](docs/content/docs/tasks.mdx)
-
 ## Bring your own sub
 
 Use the coding subscription or provider API key you already have. Glowbom runs the agent on your computer using its existing sign-in. Your provider handles billing, model access, and usage limits. You can run local builds without a Glowbom account.
@@ -72,6 +66,12 @@ The **Agent Client Protocol (ACP)** lets Glowbom start other coding agents on yo
 | [OpenClaw](https://docs.openclaw.ai/cli/acp) | `openclaw` | `acp` | Configure and start the OpenClaw Gateway. |
 
 Select **Test connection**, choose a model or **Use agent default**, then **Save**. You can save up to three connections and choose one beside **Build**. Try a small build to verify the tools and approvals for your installed version. [ACP setup guide](docs/content/docs/connect-ai.mdx#add-an-acp-agent)
+
+## Glowbom Bots
+
+Use your coding agent to control Glowbom from the terminal and give work to other agents. Ask it to start a build and give another agent a task to test the change. You review the results.
+
+In Glowbom OSS, agents start and follow builds through the local API. In Glowbom Desktop for Mac, agents use `glowbom desktop` commands to run builds and assign work on a shared task list. Open **Settings → Tasks** in Desktop to connect your agents. [Setup and commands](docs/content/docs/tasks.mdx)
 
 ## Use your own model server
 
